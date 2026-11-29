@@ -1,6 +1,7 @@
 """Face-by-face parcel motion for a stationary, positive-volume tet decomposition."""
 import numpy as np
 from vtk.util.numpy_support import vtk_to_numpy
+from wall_interaction import reflect_outward
 
 
 class ParcelTracker:
@@ -78,8 +79,8 @@ class ParcelTracker:
         effective = np.where(beta*dt > 1e-15, (1-np.exp(-beta*dt))/beta, dt)
         self.u[ids] += (beta[:, None]*gas + self.gravity - beta[:, None]*velocity)*effective[:, None]
 
-    def advance(self, ids, duration, initial_fraction):
-        """Move through tets and return the first patch and step fraction for each ID."""
+    def advance(self, ids, duration, initial_fraction, rebound_patches=(), on_rebound=None):
+        """Move through tets and return the first terminal patch and step fraction."""
         duration = np.broadcast_to(duration, (len(ids),))
         fraction = np.broadcast_to(initial_fraction, (len(ids),)).copy().astype(float)
         patch = np.full(len(ids), -1)
@@ -133,6 +134,17 @@ class ParcelTracker:
                 sub = sub[internal]
             self.update_velocity(pid, (fraction[rows]-start)*duration[rows])
             exterior = on_face & (destination < 0)
+            if len(rebound_patches) and exterior.any():
+                hits = np.flatnonzero(exterior)
+                patches = -1-destination[hits]
+                hits = hits[np.isin(patches, rebound_patches)]
+                if len(hits):
+                    bounced = pid[hits]
+                    normals = -self.transform[self.tet[bounced], 0]
+                    self.u[bounced] = reflect_outward(self.u[bounced], normals)
+                    if on_rebound is not None:
+                        on_rebound(rows[hits], -1-destination[hits], fraction[rows[hits]])
+                    exterior[hits] = False
             patch[rows[exterior]] = -1-destination[exterior]
             inner = on_face & (destination >= 0)
             if inner.any():

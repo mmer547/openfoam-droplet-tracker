@@ -16,6 +16,12 @@
 
 20 µm・1/4096 s では、投入停止時に浮遊585個・壁付着352個・累積流出87個、2秒後の装置内残存は浮遊と付着を合わせて809個だった。停止後に出口を通った128個はすべて両者で同じIDだった。100 µm では停止時に26個が浮遊し、6秒までにすべて付着した（同じ最小刻み）。時間刻みに伴う20 µm の収支変化も両者で再現した。[0.125秒ごとの時系列](../validation/cyclone-parcel-inventory.csv)・[条件別の検証集計](../validation/cyclone-parcel-validation.csv)
 
+### 完全反発を既定にした後の確認
+
+20 µm・1/4096 s の同じ投入列で、本コードの `--parcel-tracking` を6秒まで再実行した。壁条件を省略した場合、1,024個のうち浮遊804個・壁付着0個・出口流出220個で、領域外への追跡漏れは0個だった。壁反発905,177回は、同じ粒子の再衝突を含む延べ回数である。
+
+`--wall-interaction stick` を指定した再実行では、軌跡CSVと流量CSVの両方が表の v2606 照合済み保存結果とバイト単位で一致した。完全反発条件での v2606 との粒子別照合は未実施である。
+
 ## 取り除いた差
 
 1. **補間と所属四面体**　OpenFOAM が書き出したセル中心・節点の速度を使用する。粒子ごとに所属四面体と4個の重心座標を保持し、面を通ると隣接四面体へ引き継ぐ。v2606 の直接評価と保存座標9,396点で照合した。共通有効9,390点の所属セルと四面体はすべて一致し、速度ベクトル差は最大 6.06 × 10⁻¹⁵ m/s だった。残り6点は両者とも領域外と判定した。
@@ -45,7 +51,7 @@ Windows の ParaView 6.2.1 同梱 Python で、同じ定常場・20 µm・時間
 
 参照環境は WSL 2 の OpenFOAM v2606（倍精度、ビルド `_481094f-20260618`）と VTK 9.7.2。使用した `frozen/0/U` の SHA-256 は `a0d8308adfc8e4614c018dc4113dca4be47892e0957de0b239f3bfd16d1b30fe`、`seeds.csv` は `c669070c858de8cca7bb10675874b13f8e2ee4268a165c013f77d8f700fa6770` である。
 
-比較モードの対象は、静止した3次元の再構築済みメッシュ、正体積の四面体分割、1時刻の固定気流場、一定物性の球形粒子、一方向連成、乱流分散・粒子衝突なし、完全付着壁と流出パッチである。通常モードは既定の Schiller–Naumann を使用する。`--parcel-tracking` は比較用の `cellPoint`、`sphereDrag`、解析的な速度更新、`maxCo = 1` をまとめて選択する。
+v2606 と照合した条件は、静止した3次元の再構築済みメッシュ、正体積の四面体分割、1時刻の固定気流場、一定物性の球形粒子、一方向連成、乱流分散・粒子衝突なし、完全付着壁と流出パッチである。通常モードは既定の Schiller–Naumann を使用する。`--parcel-tracking` は比較用の `cellPoint`、`sphereDrag`、解析的な速度更新、`maxCo = 1` をまとめて選択する。
 
 1. WSL の v2606 環境で、リポジトリのルートから `wmake tools/exportCellPoint` を実行する。固定場ケースに対し `exportCellPoint -case frozen` を実行し、`postProcessing/trackerCellPoint/volumes.dat` を含む出力を作る。旧版の出力がある場合は、別名へ退避してから再生成する。
 2. 次の例で本コードを実行する。参照用 OpenFOAM ケースは同じメッシュ・場・物性・投入列を使い、`U cellPoint`、`U analytical`、`sphereDrag`、`gravity`、`maxCo 1`、壁 `stick`、出口 `escape` とする。
@@ -54,7 +60,7 @@ Windows の ParaView 6.2.1 同梱 Python で、同じ定常場・20 µm・時間
 python track_particles.py frozen/cyclone.foam seeds.csv parcel-20.csv \
   --parcel-tracking --diameter 1.9999999999999998e-5 \
   --gas-density 1.2 --gas-viscosity 1.8816e-5 --liquid-density 1000 \
-  --gravity 0 0 -9.81 --initial-velocity -10 0 0 --wall walls --outlet outlet \
+  --gravity 0 0 -9.81 --initial-velocity -10 0 0 --wall walls --wall-interaction stick --outlet outlet \
   --start 0 --end 6 --dt 0.000244140625 --injection-duration 4 \
   --track-interval 0.125 --flow-csv parcel-rates-20.csv --flow-interval 0.125
 ```

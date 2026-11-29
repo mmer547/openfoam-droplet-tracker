@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import vtk
 from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
+from wall_interaction import reflect_outward
 
 
 DEFAULT_CELL_CACHE_SIZE = 1024
@@ -240,7 +241,7 @@ def sample_surface(mesh, count, rng):
     return a[face] + uv[:, :1]*ab[face] + uv[:, 1:]*ac[face]
 
 
-STATUS = {"active": 0, "deposited": 1, "escaped": 2, "boundary": 3, "outside": 4}
+STATUS = {"active": 0, "deposited": 1, "escaped": 2, "boundary": 3, "outside": 4, "rebounded": 5}
 
 
 def wall_names(case):
@@ -293,10 +294,12 @@ class BoundaryGrid:
 
 
 class Boundaries:
-    def __init__(self, patches, walls, outlets):
+    def __init__(self, patches, walls, outlets, wall_interaction="rebound"):
         self.names = list(patches)
+        wall_status = {"rebound": "rebounded", "stick": "deposited"}[wall_interaction]
         self.status = ["escaped" if name in outlets else
-                       "deposited" if name in walls else "boundary" for name in self.names]
+                       wall_status if name in walls else "boundary" for name in self.names]
+        self.rebound_patches = [i for i, status in enumerate(self.status) if status == "rebounded"]
         append = vtk.vtkAppendPolyData()
         patch_ids = []
         for index, mesh in enumerate(patches.values()):
@@ -312,13 +315,14 @@ class Boundaries:
         faces = vtk_to_numpy(mesh.GetPolys().GetConnectivityArray()).reshape(-1, 3)
         a, b, c = xyz[faces].transpose(1, 0, 2)
         self.grid = BoundaryGrid(a, b, c)
+        self.geometry_scale = mesh.GetLength()
         self.normals = np.cross(b-a, c-a)  # OpenFOAM boundary faces point outwards.
         self.locator = vtk.vtkStaticCellLocator()
         self.locator.SetDataSet(mesh)
         self.locator.BuildLocator()
 
-    def hits(self, start, end):
-        patch = np.full(len(start), -1)
+    def first_faces(self, start, end):
+        hit_face = np.full(len(start), -1)
         fraction = np.full(len(start), np.inf)
         points = vtk.vtkPoints()
         points.SetDataTypeToDouble()
@@ -337,8 +341,64 @@ class Boundaries:
                 u = np.clip((points.GetPoint(j)-p) @ direction / length2, 0., 1.)
                 if u < fraction[i]:
                     fraction[i] = u
-                    patch[i] = self.patch_ids[face]
-        return patch, fraction
+                    hit_face[i] = face
+        return hit_face, fraction
+
+    def hits(self, start, end):
+        faces, fraction = self.first_faces(start, end)
+        return np.where(faces >= 0, self.patch_ids[faces], -1), fraction
+
+    def after_rebound(self, face, pos, velocity, equilibrium, tau, remaining, report):
+        """Finish one particle's step from the wall, reporting any later impacts."""
+        stalled = set()
+        while True:
+            normal = self.normals[face] / np.linalg.norm(self.normals[face])
+            velocity = reflect_outward(velocity[None, :], normal[None, :])[0]
+            span = remaining
+            target = equilibrium
+            if tau is not None and remaining > 0:
+                # A wall-directed force can turn the reflected trajectory back
+                # before step end. Trace each side of its normal turning point.
+                vn = min(0., velocity @ normal)
+                terminal = equilibrium @ normal
+                if terminal > 0:
+                    turn = tau * np.log1p(-vn / terminal)
+                    if turn < remaining:
+                        excursion = abs(terminal*turn + tau*vn)
+                        if excursion <= 32*np.finfo(float).eps*max(np.max(np.abs(pos)), self.geometry_scale):
+                            # The normal excursion is below coordinate precision.
+                            velocity = velocity - (velocity @ normal)*normal
+                            target = equilibrium - terminal*normal
+                        else:
+                            span = turn
+            while remaining > 0:
+                if tau is None:
+                    end, next_velocity = pos + span*velocity, velocity
+                else:
+                    end, next_velocity = relaxation_step(pos, velocity, target, np.array([tau]), 0., span)
+                faces, fractions = self.first_faces(pos[None, :], end[None, :])
+                if faces[0] >= 0:
+                    face = faces[0]
+                    u = fractions[0]
+                    pos = pos + u*(end-pos)
+                    elapsed = u*span
+                    if tau is not None:
+                        velocity = velocity - np.expm1(-elapsed/tau)*(target-velocity)
+                    remaining -= elapsed
+                    patch = self.patch_ids[face]
+                    report(patch, remaining, pos)
+                    if patch not in self.rebound_patches:
+                        return pos, velocity, False
+                    state = (face, remaining)
+                    if state in stalled:
+                        raise ValueError("Repeated wall reflection without progress; inspect wall geometry")
+                    stalled.add(state)
+                    break
+                pos, velocity = end, next_velocity
+                remaining -= span
+                span = remaining
+            else:
+                return pos, velocity, True
 
     def count_enclosed(self, xyz):
         """Independently classify failed samples against the complete boundary."""
@@ -486,7 +546,7 @@ def run_parcels(a, flow, boundaries, seeds, releases, start):
     from parcel_tracking import ParcelTracker
     tracker = ParcelTracker(flow.sampler, boundaries.names, len(seeds), a.diameter,
                             a.liquid_density, a.gas_density, a.gas_viscosity, a.gravity, 1.)
-    counts = dict.fromkeys(("deposited", "escaped", "boundary", "outside"), 0)
+    counts = dict.fromkeys(("deposited", "escaped", "boundary", "outside", "rebounded"), 0)
     crossings = {name: [] for name in sorted(a.outlet)}
     injected_at = np.empty_like(releases)
     live = np.empty(0, dtype=int)
@@ -494,7 +554,17 @@ def run_parcels(a, flow, boundaries, seeds, releases, start):
     t = start
     with trajectory_output(a.output, boundaries.names) as emit:
         def move(ids, interval, fraction, step_end):
-            patch, at = tracker.advance(ids, interval, fraction)
+            def rebound(rows, patches, fractions):
+                counts["rebounded"] += len(rows)
+                if emit:
+                    times = step_end - (1-fractions)*np.broadcast_to(interval, ids.shape)[rows]
+                    times = np.maximum(times, injected_at[ids[rows]])
+                    for index in np.unique(patches):
+                        selected = patches == index
+                        bounced = ids[rows[selected]]
+                        emit(times[selected], tracker.position(bounced), bounced, "rebounded", index)
+
+            patch, at = tracker.advance(ids, interval, fraction, boundaries.rebound_patches, rebound)
             for index in np.unique(patch[patch >= 0]):
                 hit = patch == index
                 times = step_end - (1-at[hit])*np.broadcast_to(interval, at.shape)[hit]
@@ -559,7 +629,8 @@ def run(a):
         raise ValueError(f"Unknown patches: {requested - patches.keys()}. Available: {list(patches)}")
     if walls & outlets:
         raise ValueError("A patch cannot be both --wall and --outlet")
-    boundaries = Boundaries(patches, walls | wall_names(a.case), outlets)
+    boundaries = Boundaries(patches, walls | wall_names(a.case), outlets,
+                            getattr(a, "wall_interaction", "rebound"))
     if a.patch:
         xyz = sample_surface(patches[a.patch], a.count, np.random.default_rng(a.seed))
     else:
@@ -591,7 +662,7 @@ def run(a):
     gravity = np.asarray(a.gravity)
     if droplet:
         gravity = gravity * (1 - a.gas_density / a.liquid_density)
-    finalized = dict.fromkeys(("deposited", "escaped", "boundary", "outside"), 0)
+    finalized = dict.fromkeys(("deposited", "escaped", "boundary", "outside", "rebounded"), 0)
     missed = []
     crossings = {name: [] for name in sorted(outlets)}
     with trajectory_output(a.output, boundaries.names) as emit:
@@ -631,22 +702,47 @@ def run(a):
                 tau = (droplet_relaxation(vel - speed, a.diameter, a.liquid_density,
                                           a.gas_density, a.gas_viscosity, drag_model)
                        if droplet else np.asarray([[a.tau]]))
-                trial, speed = relaxation_step(xyz, speed, vel, tau, gravity, h)
+                initial_speed = speed
+                trial, speed = relaxation_step(xyz, initial_speed, vel, tau, gravity, h)
             else:
                 trial = xyz + h*vel
-            patch, fraction = boundaries.hits(xyz, trial)
-            for index in np.unique(patch[patch >= 0]):
-                hit = patch == index
-                u = fraction[hit]
+            def report(index, hit, u, pos):
                 finalized[boundaries.status[index]] += len(u)
                 hit_times = (t + h*u if step_start is None else
                              step_start[hit] + h[hit, 0]*u)
                 if emit:
-                    pos = xyz[hit] + u[:, None]*(trial[hit]-xyz[hit])
                     emit(hit_times, pos, ids[hit], boundaries.status[index], index)
                 if a.flow_csv and boundaries.status[index] == "escaped":
                     crossings[boundaries.names[index]].append(hit_times)
-            remaining = patch < 0
+            faces, fraction = boundaries.first_faces(xyz, trial)
+            remaining = faces < 0
+            collided = np.flatnonzero(~remaining)
+            patches = boundaries.patch_ids[faces[collided]]
+            for index in np.unique(patches):
+                hit = collided[patches == index]
+                u = fraction[hit]
+                contact = xyz[hit] + u[:, None]*(trial[hit]-xyz[hit])
+                report(index, hit, u, contact)
+                if index not in boundaries.rebound_patches:
+                    continue
+                widths = np.broadcast_to(h, (len(ids), 1))[:, 0]
+                for i, pos in zip(hit, contact):
+                    width = widths[i]
+                    incident = vel[i]
+                    target = relaxation = None
+                    if inertial:
+                        relaxation = np.broadcast_to(tau, (len(ids), 1))[i, 0]
+                        target = vel[i] + relaxation*gravity
+                        gain = -np.expm1(-width*fraction[i]/relaxation)
+                        incident = initial_speed[i] + gain*(target-initial_speed[i])
+
+                    def later(patch, left, point):
+                        report(patch, np.array([i]), np.array([1-left/width]), point[None, :])
+
+                    trial[i], outgoing, remaining[i] = boundaries.after_rebound(
+                        faces[i], pos, incident, target, relaxation, (1-fraction[i])*width, later)
+                    if inertial:
+                        speed[i] = outgoing
             trial, ids = trial[remaining], ids[remaining]
             if inertial:
                 speed = speed[remaining]
@@ -711,7 +807,9 @@ if __name__ == "__main__":
     parser.add_argument("--outlet", action="append", default=[], metavar="NAME",
                         help="classify hits on this patch as escaped (repeatable)")
     parser.add_argument("--wall", action="append", default=[], metavar="NAME",
-                        help="additional sticking wall (type wall is detected automatically, repeatable)")
+                        help="additional wall patch (type wall is detected automatically, repeatable)")
+    parser.add_argument("--wall-interaction", choices=("rebound", "stick"), default="rebound",
+                        help="stationary wall condition: elastic reflection (default) or complete sticking")
     parser.add_argument("--track-interval", type=float, help="trajectory sampling interval in seconds")
     parser.add_argument("--flow-only", action="store_true", help="use the positional output for the flow CSV only")
     parser.add_argument("--flow-csv", type=Path, help="new CSV for injected and outlet particle rates")
