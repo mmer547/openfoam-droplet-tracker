@@ -25,8 +25,8 @@ python /workspace/track_particles.py case.foam seeds.csv tracks.csv \
 
 | 目的 | オプション | 気体速度の補間と粒子の移動 |
 |---|---|---|
-| 保存した気流場で液滴を追跡する | `--diameter d` | VTK の節点速度を補間し、ステップ内の気体速度と抗力係数を固定して位置・速度を積分する。既定の抗力は Schiller–Naumann |
-| 抗力相関だけを v2606 に合わせる | `--diameter d --drag-model sphereDrag` | 通常の補間・時間積分で v2606 の球形粒子用抗力を使う |
+| 保存した気流場で液滴を追跡する | `--diameter d` | VTK の節点速度を補間し、ステップ内の気体速度と抗力係数を固定して位置・速度を積分する。既定の抗力は v2606 の `sphereDrag` |
+| 以前の既定の抗力相関で計算する | `--diameter d --drag-model schiller-naumann` | 通常の補間・時間積分で Schiller–Naumann 相関を使う |
 | 気体速度の補間を v2606 に合わせる | `--cell-point` | セル中心と面の3頂点の速度を四面体の重心座標で補間する。複数の保存時刻では前後の速度場を時間方向に線形補間する |
 | `icoUncoupledKinematicParcelFoam` v2606 の粒子追跡を再現する | `--parcel-tracking --diameter d` | 1時刻の固定場で `cellPoint`、`sphereDrag`、解析的な速度更新、`maxCo = 1` を使用する。現在の粒子速度でセル面まで移動し、到達点の気体速度で粒子速度を更新する |
 
@@ -71,9 +71,9 @@ $$
 | 重力加速度 **g** | `--gravity` | (0, 0, −9.81) m/s² |
 | 液滴初速 **v** | `--initial-velocity` | 投入位置での **U**。指定時は全液滴に共通の 3 成分（m/s） |
 
-**抗力係数。** 粒子レイノルズ数 $Re_p=\rho_g d |\mathbf{w}|/\mu_g$ から、各液滴の抗力係数を毎ステップ更新します。既定の Schiller–Naumann 相関では、$0<Re_p<1000$ で $C_D=(24/Re_p)(1+0.15 Re_p^{0.687})$、$Re_p\ge1000$ で $C_D=0.44$ を使います。
+**抗力係数。** 粒子レイノルズ数 $Re_p=\rho_g d |\mathbf{w}|/\mu_g$ から、各液滴の抗力係数を毎ステップ更新します。既定の `sphereDrag` では $0<Re_p\le1000$ で $C_D=(24/Re_p)(1+Re_p^{2/3}/6)$、$Re_p>1000$ で $C_D=0.424$ を使います。
 
-両モデルの違いは、同じ相対速度に対する抗力を決める経験式です。比較検証用の `sphereDrag` では $0<Re_p\le1000$ で $C_D=(24/Re_p)(1+Re_p^{2/3}/6)$、$Re_p>1000$ で $C_D=0.424$ を使います。
+`--drag-model schiller-naumann` を指定すると、$0<Re_p<1000$ で $C_D=(24/Re_p)(1+0.15 Re_p^{0.687})$、$Re_p\ge1000$ で $C_D=0.44$ を使います。
 
 **コード内の表現。** `droplet_relaxation` は $f=C_D Re_p/24$ とし、有効緩和時間 $\tau=\rho_l d^2/(18\mu_g f)$ を返します。抗力加速度は **w** / τ です。低 $Re_p$ で $f$ は 1 に近づき、ストークス抵抗になります。相対速度ゼロでは $f=1$、抗力ゼロから計算を開始できます。
 

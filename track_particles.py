@@ -17,6 +17,7 @@ from wall_interaction import reflect_outward
 
 
 DEFAULT_CELL_CACHE_SIZE = 1024
+DEFAULT_DRAG_MODEL = "sphereDrag"
 
 
 class CellSampler:
@@ -481,7 +482,7 @@ def trajectory_output(path, names):
 
 
 def droplet_relaxation(slip, diameter, liquid_density, gas_density, gas_viscosity,
-                       drag_model="schiller-naumann"):
+                       drag_model=DEFAULT_DRAG_MODEL):
     """Effective relaxation time for the selected spherical droplet drag law."""
     reynolds = gas_density * diameter * np.linalg.norm(slip, axis=1) / gas_viscosity
     # Cd*Re/24 has a finite limit at zero slip.
@@ -657,7 +658,7 @@ def run(a):
     xyz = seeds[:0]
     vel = speed = xyz
     droplet = a.diameter is not None
-    drag_model = getattr(a, "drag_model", "schiller-naumann")
+    drag_model = getattr(a, "drag_model", DEFAULT_DRAG_MODEL)
     inertial = droplet or a.tau > 0
     gravity = np.asarray(a.gravity)
     if droplet:
@@ -793,7 +794,7 @@ if __name__ == "__main__":
     model.add_argument("--tau", type=float, default=0, help="Stokes relaxation time in seconds")
     parser.add_argument("--drag-model", choices=("schiller-naumann", "sphereDrag"),
                         default=argparse.SUPPRESS,
-                        help="drag law for --diameter (default: schiller-naumann; sphereDrag for OpenFOAM v2606 comparison)")
+                        help=f"drag law for --diameter (default: {DEFAULT_DRAG_MODEL})")
     parser.add_argument("--gravity", nargs=3, type=float, help="gravity in m/s^2 (droplets default to 0 0 -9.81, --tau to zero)")
     parser.add_argument("--liquid-density", type=float, help="droplet density in kg/m^3 (default 998.2)")
     parser.add_argument("--gas-density", type=float, help="gas density in kg/m^3 (default 1.204)")
