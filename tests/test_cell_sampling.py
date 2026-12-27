@@ -32,6 +32,41 @@ def boxes():
 
 
 class SamplingTests(unittest.TestCase):
+    def test_cyclone_warped_face_does_not_amplify_gas_velocity(self):
+        # Cell 8306 at 1.731 s. The only nonzero velocity is at vertex 1.
+        # VTK gave it weight -12.55 at this interior point.
+        vertices = np.array([
+            [.399283826, .229333565, -.111659445],
+            [.389180601, .220126003, -.069092102],
+            [.423319787, .217412561, -.067024134],
+            [.411164671, .216607153, -.099491671],
+            [.390227824, .250598907, -.100928776],
+            [.394346148, .260181338, -.076275080],
+            [.407145649, .247599125, -.064637586],
+        ], dtype=np.float32)
+        points = vtk.vtkPoints()
+        points.SetData(numpy_to_vtk(vertices))
+        faces = vtk.vtkCellArray()
+        for face in ([0, 3, 2, 1], [0, 1, 5, 4], [1, 2, 6, 5], [0, 4, 5, 6, 2, 3]):
+            faces.InsertNextCell(len(face), face)
+        grid = vtk.vtkUnstructuredGrid()
+        grid.SetPoints(points)
+        grid.InsertNextCell(vtk.VTK_POLYHEDRON, 7, list(range(7)), faces)
+        data = np.zeros((7, 3))
+        data[1] = [-7.065856, 11.065827, -1.6023786]
+        values = numpy_to_vtk(data)
+        values.SetName("U")
+        grid.GetPointData().SetVectors(values)
+        flow = flow_for(grid)
+        xyz = np.array([[.40574960519153186, .22319584591821032, -.09710970389460928]])
+        velocity, valid = flow.sample(0., xyz)
+        self.assertTrue(valid[0])
+        _, _, nodes, weights = flow.sampler.stencil(xyz)
+        self.assertTrue((weights >= 0).all())
+        self.assertAlmostEqual(weights.sum(), 1.)
+        np.testing.assert_allclose(weights @ vertices[nodes], xyz[0], rtol=0., atol=1e-12)
+        np.testing.assert_allclose(velocity[0], weights[nodes == 1]*data[1])
+
     def test_cyclone_particle_142_and_warped_cells(self):
         reader = vtk.vtkUnstructuredGridReader()
         reader.SetFileName(str(Path(__file__).parent / "data/cyclone-cells.vtk"))

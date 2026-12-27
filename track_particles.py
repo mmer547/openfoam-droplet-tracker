@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import vtk
 from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
+from gas_properties import steady_case
 from wall_interaction import reflect_outward
 
 
@@ -72,7 +73,28 @@ class CellSampler:
                 shell.GetPolys().ReverseCellAtId(i)
         distance = vtk.vtkImplicitPolyDataDistance()
         distance.SetInput(shell)
-        return cell, ids, distance
+        return cell, ids, distance, connectivity
+
+    @staticmethod
+    def _bounded_weights(cell, faces, point):
+        """Interpolate inside a tetrahedron from the cell mean to a shell triangle."""
+        vertices = vtk_to_numpy(cell.GetPoints().GetData()).astype(float)
+        center = vertices.mean(axis=0)
+        edges = (vertices - center)[faces]
+        # A triangle coplanar with the center does not span a volume.
+        usable = np.flatnonzero(np.linalg.det(edges) != 0.)
+        for j in usable:
+            try:
+                w = np.linalg.solve(edges[j].T, point-center)
+            except np.linalg.LinAlgError:
+                continue
+            rest = 1. - w.sum()
+            if min(rest, *w) >= -1e-9:
+                weights = np.full(len(vertices), rest/len(vertices))
+                weights[faces[j]] += w
+                np.maximum(weights, 0., out=weights)
+                return weights / weights.sum()
+        raise ValueError(f"セル内の補間に失敗しました。位置 [m] {point}")
 
     def locate(self, point):
         cid = self.locator.FindCell(point)
@@ -84,7 +106,11 @@ class CellSampler:
         box = [v for x in point for v in (x - self.tol, x + self.tol)]
         self.locator.FindCellsWithinBounds(box, self.candidates)
         for cid in sorted(self.candidates.GetId(i) for i in range(self.candidates.GetNumberOfIds())):
-            if (self.locator.InsideCellBounds(point, cid, self.tol)
+            # Older VTK wrappers only expose the two-argument bounds test.
+            bounds = [0.] * 6
+            self.grid.GetCellBounds(cid, bounds)
+            if (all(bounds[2*i]-self.tol <= x <= bounds[2*i+1]+self.tol
+                    for i, x in enumerate(point))
                     and self.cell(cid)[2].EvaluateFunction(point) <= self.tol):
                 return cid
         return -1
@@ -96,13 +122,16 @@ class CellSampler:
             cid = self.locate(point)
             if cid < 0:
                 continue
-            cell, ids, _ = self.cell(cid)
+            cell, ids, _, faces = self.cell(cid)
             weights = [0.] * len(ids)
             result = cell.EvaluatePosition(point, [0.]*3, vtk.reference(0), [0.]*3,
                                            vtk.reference(0.), weights)
             # A warped cell can supply valid shape weights with parametric status 0.
-            if result < 0:
-                continue
+            # On warped polygons VTK can return large cancelling weights even
+            # inside the shell. Extrapolated gas speeds can trap a droplet in
+            # thousands of spurious wall reflections within a single step.
+            if result < 0 or min(weights) < -1e-10 or not math.isclose(sum(weights), 1., rel_tol=1e-10):
+                weights = self._bounded_weights(cell, faces, point)
             valid[i] = True
             rows.extend([i] * len(ids))
             nodes.extend(ids)
@@ -111,6 +140,8 @@ class CellSampler:
 
 
 class Flow:
+    gas_fields = ()
+
     def __init__(self, marker, cell_cache_size=DEFAULT_CELL_CACHE_SIZE):
         self.cell_cache_size = cell_cache_size
         self.reader = vtk.vtkOpenFOAMReader()
@@ -126,8 +157,17 @@ class Flow:
         if values is None or not values.GetNumberOfValues():
             raise ValueError("No saved times in case")
         self.times = vtk_to_numpy(values).copy()
+        self.steady = steady_case(marker)
+        if self.steady:
+            self.times = self.times[-1:]
         self.cache = {}
+        self.sample_cache = {}
         self.sampler = None
+
+    def enable_gas_fields(self, properties):
+        self.gas_fields = tuple(k for k, v in properties.items() if v.get("field"))
+        for name in self.gas_fields:
+            self.reader.SetCellArrayStatus(name, 1)
 
     def boundary_surfaces(self):
         self.reader.EnableAllPatchArrays()
@@ -156,13 +196,35 @@ class Flow:
             copy = vtk.vtkUnstructuredGrid()
             copy.DeepCopy(grid)
             copy.GetPointData().SetActiveVectors("U")
+            for name in self.gas_fields:
+                for data in (copy.GetCellData(), copy.GetPointData()):
+                    array = data.GetArray(name)
+                    if array is None or array.GetNumberOfComponents() != 1:
+                        raise ValueError(f"{self.times[index]:g}/{name} を読み取れません。")
+                    values = vtk_to_numpy(array)
+                    if not np.isfinite(values).all() or np.any(values <= 0):
+                        raise ValueError(f"{self.times[index]:g}/{name} に正でない値または非有限値があります。")
             if len(self.cache) >= 2:
-                del self.cache[min(self.cache)]
+                old = min(self.cache)
+                del self.cache[old]
+                self.sample_cache.pop(old, None)
             self.cache[index] = copy
         return self.cache[index]
 
     def values(self, index):
         return vtk_to_numpy(self.field(index).GetPointData().GetArray("U"))
+
+    def scalar_values(self, grid, name):
+        return vtk_to_numpy(grid.GetPointData().GetArray(name))
+
+    def sample_values(self, index):
+        if not self.gas_fields:
+            return self.values(index)
+        if index not in self.sample_cache:
+            grid = self.field(index)
+            fields = [self.scalar_values(grid, name) for name in self.gas_fields]
+            self.sample_cache[index] = np.column_stack([self.values(index), *fields])
+        return self.sample_cache[index]
 
     def _sample_between(self, lower, upper, weight, xyz):
         if self.sampler is None:
@@ -170,11 +232,11 @@ class Flow:
         valid, rows, nodes, coeffs = self.sampler.stencil(xyz)
 
         def probe(i):
-            values = self.values(i)
-            velocity = np.zeros((len(xyz), 3))
-            np.add.at(velocity, rows, coeffs[:, None] * values[nodes])
+            values = self.sample_values(i)
+            sampled = np.zeros((len(xyz), values.shape[1]))
+            np.add.at(sampled, rows, coeffs[:, None] * values[nodes])
             # Match the field precision produced by VTK's point-data interpolation.
-            return velocity.astype(values.dtype, copy=False)
+            return sampled.astype(values.dtype, copy=False)
         left = probe(lower)
         if lower == upper:
             return left, valid
@@ -192,7 +254,7 @@ class Flow:
         if times[0] == times[-1] or len(self.times) == 1:
             return self.sample(times[0], xyz)
         right = np.clip(np.searchsorted(self.times, times), 1, len(self.times)-1)
-        velocity = np.empty_like(xyz)
+        velocity = np.empty((len(xyz), 3+len(self.gas_fields)))
         valid = np.empty(len(times), dtype=bool)
         for j in np.unique(right):
             selected = right == j
@@ -209,6 +271,16 @@ class CellPointFlow(Flow):
 
     def values(self, index):
         return self.sampler.values(index)
+
+    def scalar_values(self, grid, name):
+        # exportCellPoint writes the original mesh points, then cell centres.
+        points = vtk_to_numpy(grid.GetPoints().GetData())
+        native = vtk_to_numpy(self.sampler.locator.GetDataSet().GetPoints().GetData())
+        if (len(points)+grid.GetNumberOfCells() != len(native) or
+                not np.allclose(points, native[:len(points)], rtol=1e-6, atol=1e-12)):
+            raise ValueError("物性場と cellPoint 出力のメッシュが一致しません。")
+        return np.concatenate([super().scalar_values(grid, name),
+                               vtk_to_numpy(grid.GetCellData().GetArray(name))])
 
     def boundary_surfaces(self):
         return {name: self.sampler.patch_surface(name) for name in super().boundary_surfaces()}
@@ -295,10 +367,14 @@ class BoundaryGrid:
 
 
 class Boundaries:
-    def __init__(self, patches, walls, outlets, wall_interaction="rebound"):
+    def __init__(self, patches, walls, outlets, wall_interaction="rebound", restitution=1.,
+                 tangential_damping=0., rebound_inlet=None):
+        self.restitution = restitution
+        self.tangential_damping = tangential_damping
         self.names = list(patches)
         wall_status = {"rebound": "rebounded", "stick": "deposited"}[wall_interaction]
         self.status = ["escaped" if name in outlets else
+                       "rebounded" if name == rebound_inlet else
                        wall_status if name in walls else "boundary" for name in self.names]
         self.rebound_patches = [i for i, status in enumerate(self.status) if status == "rebounded"]
         append = vtk.vtkAppendPolyData()
@@ -317,28 +393,70 @@ class Boundaries:
         a, b, c = xyz[faces].transpose(1, 0, 2)
         self.grid = BoundaryGrid(a, b, c)
         self.geometry_scale = mesh.GetLength()
+        self.hit_tolerance = 64 * np.finfo(float).eps * self.geometry_scale
+        self.face_origins = a
         self.normals = np.cross(b-a, c-a)  # OpenFOAM boundary faces point outwards.
+        self.normal_tol = self.hit_tolerance * np.linalg.norm(self.normals, axis=1)
         self.locator = vtk.vtkStaticCellLocator()
         self.locator.SetDataSet(mesh)
         self.locator.BuildLocator()
 
-    def first_faces(self, start, end):
+    def first_faces(self, start, end, *, tangent_face=None):
         hit_face = np.full(len(start), -1)
         fraction = np.full(len(start), np.inf)
         points = vtk.vtkPoints()
         points.SetDataTypeToDouble()
         cells = vtk.vtkIdList()
         cell = vtk.vtkGenericCell()
+        closest = [0.]*3
+        near, sub, dist2 = vtk.reference(0), vtk.reference(0), vtk.reference(0.)
         for i in self.grid.candidates(start, end):
             p, q = start[i], end[i]
-            if not self.locator.IntersectWithLine(p, q, 0., points, cells, cell):
-                continue
             direction = q-p
+            # A previous wall contact can leave p a few ulps beyond the plane.
+            # An outward segment then has no line intersection within [0, 1].
+            if self.locator.FindClosestPointWithinRadius(
+                    p, self.hit_tolerance, closest, cell, near, sub, dist2):
+                face = int(near)
+                # Tiny outward displacements can accumulate over many sliding
+                # steps. Also check the endpoint relative to the actual wall.
+                outward = self.normals[face] @ direction
+                if (face != tangent_face and outward > 0 and
+                        (outward > self.normal_tol[face] or
+                         self.normals[face] @ (q-closest) > .5*self.normal_tol[face])):
+                    hit_face[i], fraction[i] = face, 0.
+                    continue
+                # A particle sliding just outside the wall can miss the next
+                # triangle altogether. Offset only the intersection query
+                # into the fluid, keeping the original tangential travel.
+                if abs(outward) <= self.normal_tol[face]:
+                    normal = self.normals[face]
+                    gap = normal @ (p-self.face_origins[face])
+                    if gap >= 0:
+                        shift = (gap + max(0., outward) + .25*self.normal_tol[face]) / (normal @ normal)
+                        p, q = p-shift*normal, q-shift*normal
+            # Zero tolerance can drop a genuine through-face hit at roundoff.
+            if not self.locator.IntersectWithLine(p, q, self.hit_tolerance, points, cells, cell):
+                continue
             length2 = direction @ direction
             for j in range(cells.GetNumberOfIds()):
                 face = cells.GetId(j)
-                if self.normals[face] @ direction <= 0:
+                outward = self.normals[face] @ direction
+                if face == tangent_face or outward <= 0:
                     continue
+                if outward <= self.normal_tol[face]:
+                    # Normally just tangential roundoff. At a crease this
+                    # tiny crossing can put the line outside *both* faces
+                    # before reaching their shared edge (cyclone at 2.504 s).
+                    # At a steep crease the overshoot can be as large as
+                    # the whole tangential displacement.
+                    radius = np.sqrt(length2) + self.hit_tolerance
+                    if not self.locator.FindClosestPointWithinRadius(
+                            q, radius, closest, cell, near, sub, dist2):
+                        continue
+                    other = int(near)
+                    if other == face or self.normals[other] @ (q-closest) <= self.normal_tol[other]:
+                        continue
                 u = np.clip((points.GetPoint(j)-p) @ direction / length2, 0., 1.)
                 if u < fraction[i]:
                     fraction[i] = u
@@ -352,11 +470,19 @@ class Boundaries:
     def after_rebound(self, face, pos, velocity, equilibrium, tau, remaining, report):
         """Finish one particle's step from the wall, reporting any later impacts."""
         stalled = set()
+        sliding = []
         while True:
             normal = self.normals[face] / np.linalg.norm(self.normals[face])
-            velocity = reflect_outward(velocity[None, :], normal[None, :])[0]
+            # Start the next segment on the fluid side of the plane. Otherwise
+            # a chord riding the shared edge of two nearly coplanar triangles
+            # can start just outside and miss the neighbouring triangle.
+            gap = (pos - self.face_origins[face]) @ normal
+            pos = pos - max(0., gap + .25*self.hit_tolerance)*normal
+            velocity = reflect_outward(velocity[None, :], normal[None, :], self.restitution,
+                                       self.tangential_damping)[0]
             span = remaining
             target = equilibrium
+            tangent_face = None
             if tau is not None and remaining > 0:
                 # A wall-directed force can turn the reflected trajectory back
                 # before step end. Trace each side of its normal turning point.
@@ -370,6 +496,23 @@ class Boundaries:
                             # The normal excursion is below coordinate precision.
                             velocity = velocity - (velocity @ normal)*normal
                             target = equilibrium - terminal*normal
+                            # A sliding particle pressed against both sides of
+                            # a crease can alternate A-B-A without resolving
+                            # either bounce. Keep motion along the common edge.
+                            if len(sliding) == 2 and sliding[0] == face and sliding[1] != face:
+                                other = sliding[1]
+                                n = self.normals[other]
+                                edge = np.cross(normal, n)
+                                length = np.linalg.norm(edge)
+                                if (length > 1e-10*np.linalg.norm(n) and
+                                        abs((pos-self.face_origins[other]) @ n) <= 4*self.normal_tol[other]
+                                        and target @ n > 0):
+                                    edge /= length
+                                    velocity = (velocity @ edge)*edge
+                                    target = (target @ edge)*edge
+                            # Both vectors are tangent. Roundoff in the endpoint
+                            # must not trigger another zero-time hit on this face.
+                            tangent_face = face
                         else:
                             span = turn
             while remaining > 0:
@@ -377,7 +520,8 @@ class Boundaries:
                     end, next_velocity = pos + span*velocity, velocity
                 else:
                     end, next_velocity = relaxation_step(pos, velocity, target, np.array([tau]), 0., span)
-                faces, fractions = self.first_faces(pos[None, :], end[None, :])
+                faces, fractions = self.first_faces(pos[None, :], end[None, :],
+                                                    tangent_face=tangent_face)
                 if faces[0] >= 0:
                     face = faces[0]
                     u = fractions[0]
@@ -390,9 +534,15 @@ class Boundaries:
                     report(patch, remaining, pos)
                     if patch not in self.rebound_patches:
                         return pos, velocity, False
+                    sliding = [*sliding[-1:], tangent_face] if tangent_face is not None else []
                     state = (face, remaining)
                     if state in stalled:
-                        raise ValueError("Repeated wall reflection without progress; inspect wall geometry")
+                        raise ValueError(f"壁面反射後に時間が進みません。位置 [m] {pos}、壁面 {face}。"
+                                         "壁面形状と時間刻みを確認してください。")
+                    # Count the first contact that brought us into this routine.
+                    if len(stalled) + 1 >= 1024:
+                        raise ValueError(f"1ステップの壁面反射が1024回を超えました。位置 [m] {pos}、"
+                                         f"壁面 {face}。時間刻みと流れ場を確認してください。")
                     stalled.add(state)
                     break
                 pos, velocity = end, next_velocity
@@ -543,10 +693,24 @@ def write_flow_report(args, start, release_times, crossings):
                                  volume_rate, mass_rate])
 
 
-def run_parcels(a, flow, boundaries, seeds, releases, start):
+def local_gas(a, flow, samples):
+    """Convert kinematic viscosity only after interpolation at the particle."""
+    fields = dict(zip(flow.gas_fields, samples[:, 3:].T))
+    density = fields.get("rho", a.gas_density)
+    nu = fields.get("nu", a.gas_nu)
+    viscosity = density*nu if nu is not None else fields.get("mu", a.gas_viscosity)
+    if not (np.all(density > 0) and np.all(viscosity > 0) and np.isfinite(viscosity).all()):
+        raise ValueError("補間したガス密度または粘性係数が不正です。")
+    return density, viscosity
+
+
+def run_parcels(a, flow, boundaries, seeds, releases, start, observer=None):
     from parcel_tracking import ParcelTracker
     tracker = ParcelTracker(flow.sampler, boundaries.names, len(seeds), a.diameter,
                             a.liquid_density, a.gas_density, a.gas_viscosity, a.gravity, 1.)
+    if flow.gas_fields:
+        tracker.values = flow.sample_values(0)
+        tracker.sample_gas = lambda samples: local_gas(a, flow, samples)
     counts = dict.fromkeys(("deposited", "escaped", "boundary", "outside", "rebounded"), 0)
     crossings = {name: [] for name in sorted(a.outlet)}
     injected_at = np.empty_like(releases)
@@ -565,7 +729,9 @@ def run_parcels(a, flow, boundaries, seeds, releases, start):
                         bounced = ids[rows[selected]]
                         emit(times[selected], tracker.position(bounced), bounced, "rebounded", index)
 
-            patch, at = tracker.advance(ids, interval, fraction, boundaries.rebound_patches, rebound)
+            patch, at = tracker.advance(ids, interval, fraction, boundaries.rebound_patches, rebound,
+                                        restitution=boundaries.restitution,
+                                        tangential_damping=boundaries.tangential_damping)
             for index in np.unique(patch[patch >= 0]):
                 hit = patch == index
                 times = step_end - (1-at[hit])*np.broadcast_to(interval, at.shape)[hit]
@@ -576,6 +742,9 @@ def run_parcels(a, flow, boundaries, seeds, releases, start):
                 counts[status] += int(hit.sum())
                 if emit:
                     emit(times, tracker.position(ids[hit]), ids[hit], status, index)
+                if observer:
+                    observer.terminal(times, tracker.position(ids[hit]), ids[hit], status,
+                                      boundaries.names[index])
                 if a.flow_csv and status == "escaped":
                     crossings[boundaries.names[index]].append(times)
             return ids[patch < 0]
@@ -592,6 +761,8 @@ def run_parcels(a, flow, boundaries, seeds, releases, start):
                 width = min(dt, max(0., releases[-1]-t))
                 injection = t + width*np.arange(len(born))/len(born)
                 injected_at[born] = injection
+                if observer:
+                    observer.inject(born, injection)
                 if emit:
                     emit(injection, seeds[born], born, "active")
                 # v2606 InjectionModel::inject moves a new parcel first.
@@ -606,6 +777,8 @@ def run_parcels(a, flow, boundaries, seeds, releases, start):
                         if a.track_interval and a.track_interval > a.dt else step)
             if emit and len(live) and (save_bin > last_bin or end == a.end):
                 emit(end, tracker.position(live), live, "active")
+            if observer and observer.due(end):
+                observer.snapshot(end, live, tracker.position(live))
             last_bin, t = save_bin, end
     if a.flow_csv:
         write_flow_report(a, start, injected_at[:pending], crossings)
@@ -613,25 +786,29 @@ def run_parcels(a, flow, boundaries, seeds, releases, start):
         print(f"injected={pending} active={len(live)}", *(f"{k}={v}" for k, v in counts.items()))
 
 
-def run(a):
-    if getattr(a, "cell_point", False):
-        flow = CellPointFlow(a.case)
-    else:
-        flow = Flow(a.case, getattr(a, "cell_cache_size", DEFAULT_CELL_CACHE_SIZE))
-    t = float(flow.times[0]) if a.start is None else a.start
+def run(a, *, flow=None, patches=None, boundaries=None, observer=None):
+    if flow is None:
+        if getattr(a, "cell_point", False):
+            flow = CellPointFlow(a.case)
+        else:
+            flow = Flow(a.case, getattr(a, "cell_cache_size", DEFAULT_CELL_CACHE_SIZE))
+    default_start = 0. if getattr(flow, "steady", False) else float(flow.times[0])
+    t = default_start if a.start is None else a.start
     if not all(map(math.isfinite, [a.dt, t, a.end, a.tau, *a.gravity])) or a.dt <= 0 or a.tau < 0 or a.end <= t:
         raise ValueError("Require finite parameters, dt > 0, tau >= 0 and start < end")
     if len(flow.times) > 1 and (t < flow.times[0] or a.end > flow.times[-1]):
         raise ValueError("Transient tracking must stay within the saved time range")
-    patches = flow.boundary_surfaces()
+    if patches is None:
+        patches = flow.boundary_surfaces()
     outlets, walls = set(a.outlet), set(a.wall)
     requested = walls | outlets | ({a.patch} if a.patch else set())
     if requested - patches.keys():
         raise ValueError(f"Unknown patches: {requested - patches.keys()}. Available: {list(patches)}")
     if walls & outlets:
         raise ValueError("A patch cannot be both --wall and --outlet")
-    boundaries = Boundaries(patches, walls | wall_names(a.case), outlets,
-                            getattr(a, "wall_interaction", "rebound"))
+    if boundaries is None:
+        boundaries = Boundaries(patches, walls | wall_names(a.case), outlets,
+                                getattr(a, "wall_interaction", "rebound"))
     if a.patch:
         xyz = sample_surface(patches[a.patch], a.count, np.random.default_rng(a.seed))
     else:
@@ -652,16 +829,17 @@ def run(a):
     if getattr(a, "parcel_tracking", False):
         if len(flow.times) != 1:
             raise ValueError("The v2606 parcel comparison requires one frozen velocity field")
-        return run_parcels(a, flow, boundaries, seeds, release_times, start)
+        return run_parcels(a, flow, boundaries, seeds, release_times, start, observer)
     pending = 0
     ids = np.empty(0, dtype=np.intp)
     xyz = seeds[:0]
-    vel = speed = xyz
+    samples = speed = xyz
     droplet = a.diameter is not None
     drag_model = getattr(a, "drag_model", DEFAULT_DRAG_MODEL)
     inertial = droplet or a.tau > 0
     gravity = np.asarray(a.gravity)
-    if droplet:
+    variable_gas = droplet and bool(getattr(flow, "gas_fields", ()))
+    if droplet and not variable_gas:
         gravity = gravity * (1 - a.gas_density / a.liquid_density)
     finalized = dict.fromkeys(("deposited", "escaped", "boundary", "outside", "rebounded"), 0)
     missed = []
@@ -685,24 +863,35 @@ def run(a):
                     raise ValueError(f"Seeds outside mesh (zero-based): {born[~valid]}")
                 if emit:
                     emit(birth, positions, born, "active")
+                if observer:
+                    observer.inject(born, birth)
                 if birth[-1] > t:
                     step_start = np.concatenate((np.full(len(ids), t), birth))
                     h = (end-step_start)[:, None]
                 xyz = np.concatenate((xyz, positions)) if len(ids) else positions
-                vel = np.concatenate((vel, initial)) if len(ids) else initial
+                samples = np.concatenate((samples, initial)) if len(ids) else initial
                 if inertial:
-                    initial_speed = initial if a.initial_velocity is None else np.broadcast_to(a.initial_velocity, initial.shape)
+                    initial_speed = initial[:, :3] if a.initial_velocity is None else np.broadcast_to(a.initial_velocity, positions.shape)
                     speed = np.concatenate((speed, initial_speed)) if len(ids) else initial_speed
                 ids = np.concatenate((ids, born))
                 pending = stop
             if not len(ids):
+                if observer and observer.due(end):
+                    observer.snapshot(end, ids, xyz)
                 t = end
                 step += 1
                 continue
+            vel = samples[:, :3]
             if inertial:
-                tau = (droplet_relaxation(vel - speed, a.diameter, a.liquid_density,
-                                          a.gas_density, a.gas_viscosity, drag_model)
-                       if droplet else np.asarray([[a.tau]]))
+                if droplet:
+                    density, viscosity = a.gas_density, a.gas_viscosity
+                    if variable_gas:
+                        density, viscosity = local_gas(a, flow, samples)
+                        gravity = np.asarray(a.gravity)*(1-np.asarray(density).reshape(-1, 1)/a.liquid_density)
+                    tau = droplet_relaxation(vel-speed, a.diameter, a.liquid_density,
+                                             density, viscosity, drag_model)
+                else:
+                    tau = np.asarray([[a.tau]])
                 initial_speed = speed
                 trial, speed = relaxation_step(xyz, initial_speed, vel, tau, gravity, h)
             else:
@@ -713,6 +902,9 @@ def run(a):
                              step_start[hit] + h[hit, 0]*u)
                 if emit:
                     emit(hit_times, pos, ids[hit], boundaries.status[index], index)
+                if observer and index not in boundaries.rebound_patches:
+                    observer.terminal(hit_times, pos, ids[hit], boundaries.status[index],
+                                      boundaries.names[index])
                 if a.flow_csv and boundaries.status[index] == "escaped":
                     crossings[boundaries.names[index]].append(hit_times)
             faces, fraction = boundaries.first_faces(xyz, trial)
@@ -733,7 +925,7 @@ def run(a):
                     target = relaxation = None
                     if inertial:
                         relaxation = np.broadcast_to(tau, (len(ids), 1))[i, 0]
-                        target = vel[i] + relaxation*gravity
+                        target = vel[i] + relaxation*np.broadcast_to(gravity, vel.shape)[i]
                         gain = -np.expm1(-width*fraction[i]/relaxation)
                         incident = initial_speed[i] + gain*(target-initial_speed[i])
 
@@ -751,9 +943,13 @@ def run(a):
             finalized["outside"] += len(ok) - np.count_nonzero(ok)
             if not ok.all():
                 missed.append(trial[~ok])
+                if observer:
+                    observer.terminal(end, trial[~ok], ids[~ok], "outside", "")
             if emit:
                 emit(end, trial[~ok], ids[~ok], "outside")
-            xyz, vel, ids = trial[ok], sampled[ok], ids[ok]
+            xyz, samples, ids = trial[ok], sampled[ok], ids[ok]
+            if observer and observer.due(end):
+                observer.snapshot(end, ids, xyz)
             if inertial:
                 speed = speed[ok]
             step += 1

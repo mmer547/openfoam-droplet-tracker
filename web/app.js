@@ -1,0 +1,398 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const number = id => $(id).valueAsNumber;
+const fmt = n => Number.isFinite(n) ? Number(n.toPrecision(7)).toLocaleString("ja-JP",
+    {maximumSignificantDigits:7}) : "—";
+const unit = {count:"実液滴数", rate:"質量流量", mass:"総質量"};
+const mode = () => $("setupForm").elements.mode.value;
+const analysis = createAnalysis($("analysis")), viewer = createViewer($("viewer"));
+let tab = "setup", current = "", summary, geometry, renderId = 0, checkedCase = "", pollTimer;
+let gasProperties = {};
+const numeric = ["rho","gas","mu","start","end","dt","duration","interval","seed"];
+async function api(action, body = {}) {
+    const res = await fetch("/"+action, {method:"POST", headers:{"Content-Type":"application/json"},
+                                        body:JSON.stringify(body)});
+    if (!res.ok) throw Error((await res.json()).error);
+    if (action === "particles") return res.blob();
+    return action === "points" ? new Float64Array(await res.arrayBuffer()) : res.json();
+}
+function error(message) {
+    $("error").textContent = message;
+    $("error").hidden = !message;
+    if (message) $("error").scrollIntoView({block:"nearest"});
+}
+const handle = fn => async e => {
+    error("");
+    try { await fn(e); } catch (exc) { error(exc.message); }
+};
+
+function addRow(diameter="", count=1000, percent="") {
+    const row = $("rows").insertRow();
+    for (const [label,value,step] of [["粒径 µm",diameter,"any"],["追跡数",count,"1"],["質量比 %",percent,"any"]]) {
+        const field = document.createElement("input");
+        Object.assign(field, {type:"number", min:step==="1" ? "1":"0", step, required:true, value});
+        field.setAttribute("aria-label",label);
+        const td = row.insertCell();
+        if (step === "any" && td.cellIndex === 2) td.className="ratio";
+        td.append(field);
+    }
+    row.insertCell();
+    const del = document.createElement("button");
+    del.type="button";
+    del.textContent="×";
+    del.setAttribute("aria-label","粒径を削除");
+    del.onclick = () => { row.remove(); preview(); };
+    row.insertCell().append(del);
+    return row;
+}
+function rows() {
+    return [...$("rows").rows].map(r => {
+        const [diameter,count,percent] = [...r.querySelectorAll("input")].map(i=>i.valueAsNumber);
+        return {diameter,count,percent};
+    });
+}
+function gasText(props, gas, mu) {
+    const {rho,nu} = props;
+    const density = rho ? rho.value : gas;
+    const value = (n, unit) => n>0 && Number.isFinite(n) ? Number(n.toPrecision(8))+" "+unit : "—";
+    const describe = (p,n,unit) => (p?.field ? "粒子位置で補間" : value(n,unit))+
+        "（"+(p?.source || "手入力")+"）";
+    const lines = ["ガス密度　"+describe(rho,density,"kg/m³")];
+    if (nu) {
+        lines.push("動粘度　"+describe(nu,nu.value,"m²/s"));
+        const computed = rho?.field || nu.field ? "粒子ごとに計算" : value(density*nu.value,"Pa·s");
+        lines.push("粘性係数　"+computed+"（密度 × 動粘度）");
+    } else {
+        lines.push("粘性係数　"+describe(props.mu,props.mu ? props.mu.value : mu,"Pa·s"));
+    }
+    return lines.join("\n");
+}
+function previewGas() {
+    const p = gasProperties;
+    $("gasInput").hidden=$("gas").disabled=!!p.rho;
+    $("muInput").hidden=$("mu").disabled=!!(p.nu || p.mu);
+    $("gasInfo").textContent=checkedCase ? gasText(p,number("gas"),number("mu")) :
+        "ケース選択時にガス物性を確認します。OpenFOAM に指定がない値は手入力できます。";
+}
+const coefficients=["restitution","damping"];
+for(const id of coefficients) $(id+"Range").oninput=()=>{ $(id).value=$(id+"Range").value; };
+$("cycloneWalls").onclick=()=>{
+    $("wall").value=$("inletInteraction").value="rebound";
+    $("restitution").value=.97;
+    $("damping").value=.09;
+    previewWall();
+};
+function previewWall() {
+    const wall=$("wall").value==="rebound", inlet=$("inletInteraction").value==="rebound";
+    const hidden=!wall && !inlet;
+    $("restitutionBox").hidden=hidden;
+    for(const id of coefficients) {
+        $(id).disabled=$(id+"Range").disabled=hidden;
+        if (number(id)>=0 && number(id)<=1) $(id+"Range").value=number(id);
+    }
+    const target=wall && inlet ? "壁と入口" : wall ? "壁" : "入口";
+    $("wallHelp").textContent=hidden ? "壁で付着し、入口からの流出は出口と別に集計します。" :
+        target+"で反発します。垂直方向の速さは e 倍、面に沿う速さは (1 − μ) 倍になります。";
+}
+function preview() {
+    previewGas();
+    previewWall();
+    const m = mode(), weighted = m !== "count";
+    $("amountBox").hidden = !weighted;
+    $("amount").disabled = !weighted;
+    $("amount").required = weighted;
+    $("amountText").textContent = m==="rate" ? "液体の質量流量 [g/s]" : "液体の総質量 [g]";
+    $("countLabel").textContent = weighted ? "追跡数 [個]" : "液滴数 [個]";
+    $("weightHelp").textContent = weighted ? "質量比と代表粒子の追跡数を粒径ごとに指定します。液滴数は質量から換算します。"
+        : "1 個の追跡粒子を 1 滴として計算します。";
+    $("durationHelp").textContent = m==="rate" ? "一定流量で投入します。0 s は指定できません。" : "0 s で一括投入、正の値で均等に連続投入します。";
+    $("engineHelp").textContent = $("engine").value==="vtk" ? "定常計算は最終保存場を固定し、非定常計算は保存時刻間を補間します。"
+        : "事前に exportCellPoint での出力が必要です。" + ($("engine").value==="parcel" ? " 固定した1時刻のみ使用できます。" : "");
+    for (const el of document.querySelectorAll(".ratio")) {
+        el.hidden = !weighted;
+        if (el.firstElementChild) el.firstElementChild.disabled = !weighted;
+    }
+    const data = rows(), ratio = data.reduce((a,r)=>a+r.percent,0);
+    const masses = data.map(r => weighted ? r.percent/100*number("amount")*1000*(m==="rate" ? number("duration"):1)
+        : number("rho")*Math.PI/6*(r.diameter*1e-6)**3*r.count*1e6);
+    const max = Math.max(...masses), n = data.reduce((a,r)=>a+r.count,0);
+    $("massChart").replaceChildren();
+    data.forEach((r,i) => {
+        const row = $("rows").rows[i];
+        row.cells[3].textContent = fmt(masses[i]);
+        row.querySelector("button").disabled = data.length===1;
+        if (!(max>0) || !Number.isFinite(r.diameter)) return;
+        const bar = document.createElement("div");
+        bar.className="massbar";
+        const track = document.createElement("span"), fill=document.createElement("i");
+        fill.style.width = Math.max(0,100*masses[i]/max)+"%";
+        track.append(fill);
+        bar.append(fmt(r.diameter)+" µm",track,fmt(masses[i]));
+        $("massChart").append(bar);
+    });
+    if (!max || max<0) $("massChart").textContent = weighted ? "投入量と質量比を入力してください。" : "液体密度を入力すると質量を表示します。";
+    $("fraction").textContent = weighted ? "質量比の合計　"+fmt(ratio)+" %" : "";
+    $("fraction").style.color = Math.abs(ratio-100)<1e-8 ? "#146c35" : "#b42318";
+    $("nTotal").textContent = "追跡粒子　"+fmt(n)+" 個";
+    $("mTotal").textContent = "合計　"+fmt(masses.reduce((a,b)=>a+b,0))+" mg";
+    const delta = number("dt"), span = number("end")-number("start");
+    const step = Math.max(1,Math.ceil(number("interval")/delta-1e-10))*delta;
+    $("schedule").textContent = span>0 && step>0 ? "投入終了 "+fmt(number("start")+number("duration"))+
+        " s　／　"+fmt(step)+" s ごとに保存（最終時刻を含む）" : "時刻と保存間隔を確認してください。";
+}
+$("setupForm").oninput=preview;
+$("add").onclick=()=>{const r=addRow(); preview(); r.querySelector("input").focus();};
+function syncOutlets() {
+    for (const el of $("outlets").querySelectorAll("input")) {
+        el.disabled=el.value===$("inlet").value;
+        if(el.disabled) el.checked=false;
+    }
+}
+$("inlet").onchange=syncOutlets;
+function resetCase() {
+    checkedCase="";
+    gasProperties={};
+    previewGas();
+    $("inlet").replaceChildren(new Option("境界・物性を取得してください",""));
+    $("outlets").textContent="複数選択できます";
+}
+$("case").addEventListener("input", resetCase);
+async function inspect(saved) {
+    const path=$("case").value.trim().replace(/^"|"$/g,"");
+    if (!path) throw Error("ケースの .foam ファイルを指定してください。");
+    const info=await api("case",{case:path});
+    if (!info.gas_properties) {
+        resetCase();
+        throw Error("物性の自動取得にはアプリの再起動が必要です。起動した端末で Ctrl+C を押し、start_droplet.cmd を開いてください。");
+    }
+    $("case").value=checkedCase=info.case;
+    gasProperties=info.gas_properties;
+    previewGas();
+    const inlet = saved?.inlet || info.patches.find(([p])=>/^inlet/i.test(p))?.[0];
+    $("inlet").replaceChildren(new Option("入口を選択",""));
+    $("outlets").replaceChildren();
+    for (const [name,kind] of info.patches) {
+        const label = document.createElement("label"), box=document.createElement("input");
+        Object.assign(box,{type:"checkbox",value:name,checked:saved ? saved.outlets.includes(name):/^outlet/i.test(name)});
+        label.append(box,name+" ("+kind+")");
+        $("outlets").append(label);
+        $("inlet").add(new Option(name+" ("+kind+")",name,false,name===inlet));
+    }
+    syncOutlets();
+}
+$("choose").onclick=handle(async()=>{
+    const {path}=await api("choose");
+    if(path) {resetCase(); $("case").value=path; await inspect();}
+});
+$("inspect").onclick=handle(()=>inspect());
+function vec(id) {
+    const v=$(id).value.trim().split(/[\s,]+/).map(Number);
+    if (v.length!==3 || !v.every(Number.isFinite)) throw Error("初速度と重力加速度は X Y Z の順に3つの数値を入力してください。");
+    return v;
+}
+function inputs() {
+    const c=Object.fromEntries(numeric.map(k=>[k,number(k)]));
+    if ($("gas").disabled) c.gas=null;
+    if ($("mu").disabled) c.mu=null;
+    c.inlet_interaction=$("inletInteraction").value;
+    if ($("wall").value==="rebound" || c.inlet_interaction==="rebound") {
+        c.restitution=number("restitution");
+        c.tangential_damping=number("damping");
+    }
+    return {...c,case:checkedCase,inlet:$("inlet").value,
+        outlets:[...$("outlets").querySelectorAll(":checked")].map(el=>el.value),
+        wall:$("wall").value,engine:$("engine").value,mode:mode(),amount:number("amount"),
+        gravity:vec("gravity"),velocity:$("velocity").value.trim()?vec("velocity"):null,rows:rows()};
+}
+$("setupForm").onsubmit=async e=>{
+    e.preventDefault();
+    error("");
+    try {
+        const c=inputs();
+        if (!checkedCase || !c.inlet || !c.outlets.length) throw Error("境界・物性を取得し、投入入口と流出先を選択してください。");
+        $("inputs").disabled=true;
+        await report(await api("start",c));
+    } catch(exc) { $("inputs").disabled=false; error(exc.message); }
+};
+$("stop").onclick=handle(async()=>report(await api("stop")));
+async function report(j) {
+    clearTimeout(pollTimer);
+    const running=["running","stopping","saving"].includes(j.state);
+    $("inputs").disabled=running;
+    $("reuse").disabled=running;
+    $("stop").hidden=j.state!=="running";
+    $("progress").hidden=!running;
+    $("job").hidden=j.state==="idle";
+    $("logPanel").hidden=!j.log;
+    $("log").textContent=j.log||"";
+    if(running) {
+        const pct=(j.group+(j.time-j.start)/(j.end-j.start))/j.total;
+        $("progress").value=pct;
+        $("status").textContent=j.state==="running" ?
+            "計算中　"+j.diameters[j.group]+" µm　("+ (j.group+1)+" / "+j.total+")　"+fmt(j.time)+" s　"+Math.floor(100*pct)+" %"
+            : j.state==="stopping" ? "中断しています…" : "結果を保存しています…";
+        pollTimer=setTimeout(handle(async()=>report(await api("status"))),450);
+    } else if(j.state==="done") {
+        $("status").textContent="計算終了　"+j.name;
+        await historyList();
+        await openResult(j.name);
+    } else if(j.state==="failed") {
+        $("status").textContent="計算失敗";
+        error(j.error || "計算処理が停止しました。ログを確認してください。");
+    } else if(j.state==="cancelled") $("status").textContent="計算を中断しました。結果は保存されていません。";
+}
+async function historyList() {
+    const list=await api("list");
+    $("folder").textContent=list.folder;
+    $("history").replaceChildren(new Option("結果を選択",""),...list.results.map(n=>new Option(n,n)));
+    $("history").value=current;
+}
+async function openResult(name) {
+    pause();
+    const s=await api("summary",{name});
+    summary=s; geometry=null; current=name;
+    $("history").value=name;
+    $("group").replaceChildren(new Option("全粒径","-1"),...s.groups.map((g,i)=>new Option(g.diameter_um+" µm",i)));
+    $("time").max=s.times.length-1;
+    $("time").value=s.times.length-1;
+    $("play").disabled=s.times.length<2;
+    $("title").textContent=s.case.split(/[\\/]/).slice(-2).join("/");
+    const field = !s.flow_times ? "旧結果・使用した速度場の記録なし" :
+        s.steady ? "定常場固定（反復 "+s.flow_times[0]+"）" :
+        s.flow_times.length===1 ? "固定場（"+s.flow_times[0]+" s）" :
+        "時間補間（"+s.flow_times[0]+" ～ "+s.flow_times.at(-1)+" s）";
+    const wall=s.wall==="stick" ? "完全付着" : "反発";
+    const inlet=s.inlet_interaction==="rebound" ? "反発" : "流出";
+    const coeffs=wall==="反発" || inlet==="反発" ? "　e = "+(s.restitution??1)+"、μ = "+(s.tangential_damping??0) : "";
+    $("condition").textContent=unit[s.mode]+"　液体密度 "+s.rho+" kg/m³　壁 "+wall+"　入口 "+inlet+coeffs+"　"+field;
+    $("params").textContent=[
+        name+"　"+s.case,
+        "入口 "+s.inlet+"（"+inlet+"）　出口 "+s.outlets.join(", ")+"　壁 "+s.walls.join(", ")+"（"+wall+"）"+coeffs,
+        "追跡 "+s.engine+" / sphereDrag",
+        gasText(s.gas_properties || {}, s.gas, s.mu),
+        "初速 "+(s.velocity?s.velocity.join(" ")+" m/s":"投入点の気流速度")+"　重力 "+s.gravity.join(" ")+" m/s²",
+        "追跡 "+s.start+" ～ "+s.end+" s　刻み "+s.dt+" s　保存 "+s.stride+" ステップごと　シード "+s.seed+" から順番",
+        "投入時間 "+s.duration+" s　"+unit[s.mode]+(s.mode==="count"?"":" "+s.amount+(s.mode==="mass"?" g":" g/s")),
+        ...s.groups.map((g,i)=>g.diameter_um+" µm　追跡 "+fmt(g.count)+" 個　"+fmt(g.weight)+" 滴/個　"+
+                         fmt(g.mass_kg*g.count*1e6)+" mg"+(s.mode==="count"?"":"　"+s.rows[i].percent+" %"))
+    ].join("\n");
+    await show(tab==="viewer"?"viewer":"analysis");
+}
+$("history").onchange=handle(async()=>{
+    if($("history").value) await openResult($("history").value);
+    else {current="";summary=null;geometry=null;await show("setup");}
+});
+$("particles").onclick=handle(async()=>{
+    const link = document.createElement("a");
+    link.download=current.replace(/\.drops$/, "-particles.csv");
+    link.href=URL.createObjectURL(await api("particles",{name:current}));
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+});
+$("reuse").onclick=handle(async()=>{
+    if ($("inputs").disabled) throw Error("計算中は条件を変更できません。");
+    const s=summary;
+    for(const k of [...numeric,"case","engine","wall","amount"]) {
+        if(k==="gas" && s.gas_properties?.rho) continue;
+        if(k==="mu" && (s.gas_properties?.nu || s.gas_properties?.mu)) continue;
+        $(k).value=s[k]??"";
+    }
+    $("restitution").value=s.restitution??1;
+    $("damping").value=s.tangential_damping??0;
+    $("inletInteraction").value=s.inlet_interaction??"escape";
+    $("setupForm").elements.mode.value=s.mode;
+    $("gravity").value=s.gravity.join(" "); $("velocity").value=s.velocity?.join(" ")||"";
+    $("rows").replaceChildren();
+    s.rows.forEach(r=>addRow(r.diameter,r.count,r.percent??""));
+    resetCase(); preview(); await show("setup"); await inspect(s);
+});
+async function show(next) {
+    if(next==="setup" || !summary) pause();
+    tab=next;
+    document.querySelectorAll("nav button").forEach(b=>{
+        if (b.dataset.tab===tab) b.setAttribute("aria-current","page");
+        else b.removeAttribute("aria-current");
+    });
+    $("setup").hidden=tab!=="setup";
+    $("results").hidden=tab==="setup"||!summary;
+    $("empty").hidden=tab==="setup"||!!summary;
+    $("reuse").disabled=$("inputs").disabled;
+    await render();
+}
+async function render() {
+    clearTimeout(playTimer);
+    const id=++renderId;
+    $("analysis").hidden=tab!=="analysis";
+    $("viewer").hidden=tab!=="viewer";
+    $("loading").hidden=true;
+    if(!summary||tab==="setup") return;
+    const frame=number("time"), group=Number($("group").value);
+    $("prev").disabled=frame===0;
+    $("next").disabled=frame===summary.times.length-1;
+    if(tab==="analysis") {
+        analysis.update(summary,frame,group,i=>{$("group").value=i;render();});
+    } else {
+        if (!geometry || !playing) {
+            $("loading").hidden=false;
+            $("viewer").style.visibility="hidden";
+        }
+        let shape, points;
+        try {
+            geometry ??= api("geometry",{name:current});
+            [shape,points]=await Promise.all([geometry,api("points",{name:current,frame,group})]);
+        } catch(exc) {
+            if(id!==renderId) return;
+            pause();
+            geometry=null;
+            $("loading").hidden=true;
+            throw exc;
+        }
+        if(id!==renderId) return;
+        geometry=shape;
+        viewer.update(summary,geometry,points,frame,group);
+        $("loading").hidden=true;
+        $("viewer").style.visibility="visible";
+        viewer.resize();
+    }
+    $("clock").textContent=fmt(summary.times[frame])+" s";
+    if(!playing) return;
+    if(frame===summary.times.length-1) return pause();
+    // Queue only after this frame has loaded. Never skip a saved state.
+    playTimer=setTimeout(handle(()=>{
+        $("time").stepUp();
+        return render();
+    }),200);
+}
+for(const b of document.querySelectorAll("nav button")) b.onclick=handle(()=>show(b.dataset.tab));
+$("group").onchange=handle(render);
+let slideTimer, playTimer, playing=false;
+function pause() {
+    clearTimeout(playTimer);
+    clearTimeout(slideTimer);
+    playing=false;
+    $("play").textContent="▶ 再生";
+}
+$("play").onclick=handle(async()=>{
+    if(playing) return pause();
+    clearTimeout(slideTimer);
+    if(number("time")===summary.times.length-1) $("time").value=0;
+    playing=true;
+    $("play").textContent="Ⅱ 一時停止";
+    await render();
+});
+$("time").oninput=()=>{
+    pause();
+    if (tab==="viewer") slideTimer=setTimeout(handle(render),65);
+    else handle(render)();
+};
+$("prev").onclick=handle(()=>{pause();$("time").stepDown();return render();});
+$("next").onclick=handle(()=>{pause();$("time").stepUp();return render();});
+window.addEventListener("resize",()=>{if(tab==="viewer" && geometry) viewer.resize();});
+addRow(20,1000,50);
+addRow(100,1000,50);
+preview();
+handle(async()=>{
+    await historyList();
+    const s=await api("status");
+    if (s.state!=="done") await report(s);
+})();

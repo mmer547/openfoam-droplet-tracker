@@ -27,7 +27,8 @@ class ParcelTracker:
         self.y = np.zeros((count, 4))
         self.u = np.zeros((count, 3))
         self.diameter, self.rho, self.gas_rho, self.mu = diameter, rho, gas_rho, mu
-        self.gravity = np.asarray(gravity) * (1-gas_rho/rho)
+        self.gravity = np.asarray(gravity)
+        self.sample_gas = None
         self.max_co = max_co
 
     def _neighbours(self, directory, patch_names):
@@ -61,7 +62,7 @@ class ParcelTracker:
         self.tet[ids] = tet
         self.y[ids] = np.maximum(y, 0)
         self.y[ids] /= self.y[ids].sum(axis=1, keepdims=True)
-        self.u[ids] = self.interpolate(ids) if initial is None else initial
+        self.u[ids] = self.interpolate(ids)[:, :3] if initial is None else initial
 
     def interpolate(self, ids):
         weighted = self.values[self.nodes[self.tet[ids]]] * self.y[ids, :, None]
@@ -71,15 +72,21 @@ class ParcelTracker:
         return (self.points[self.nodes[self.tet[ids]]] * self.y[ids, :, None]).sum(axis=1)
 
     def update_velocity(self, ids, dt):
-        gas = self.interpolate(ids)
+        samples = self.interpolate(ids)
+        gas = samples[:, :3]
         velocity = self.u[ids]
-        re = self.gas_rho*np.linalg.norm(velocity-gas, axis=1)*self.diameter/self.mu
+        density, mu = self.gas_rho, self.mu
+        if self.sample_gas:
+            density, mu = self.sample_gas(samples)
+        gravity = self.gravity * (1-np.asarray(density).reshape(-1, 1)/self.rho)
+        re = density*np.linalg.norm(velocity-gas, axis=1)*self.diameter/mu
         cd_re = np.where(re > 1000, .424*re, 24*(1 + np.power(re, 2/3)/6))
-        beta = .75*self.mu*cd_re/(self.rho*self.diameter**2)
+        beta = .75*mu*cd_re/(self.rho*self.diameter**2)
         effective = np.where(beta*dt > 1e-15, (1-np.exp(-beta*dt))/beta, dt)
-        self.u[ids] += (beta[:, None]*gas + self.gravity - beta[:, None]*velocity)*effective[:, None]
+        self.u[ids] += (beta[:, None]*gas + gravity - beta[:, None]*velocity)*effective[:, None]
 
-    def advance(self, ids, duration, initial_fraction, rebound_patches=(), on_rebound=None):
+    def advance(self, ids, duration, initial_fraction, rebound_patches=(), on_rebound=None,
+                *, restitution=1., tangential_damping=0.):
         """Move through tets and return the first terminal patch and step fraction."""
         duration = np.broadcast_to(duration, (len(ids),))
         fraction = np.broadcast_to(initial_fraction, (len(ids),)).copy().astype(float)
@@ -141,7 +148,8 @@ class ParcelTracker:
                 if len(hits):
                     bounced = pid[hits]
                     normals = -self.transform[self.tet[bounced], 0]
-                    self.u[bounced] = reflect_outward(self.u[bounced], normals)
+                    self.u[bounced] = reflect_outward(self.u[bounced], normals, restitution,
+                                                      tangential_damping)
                     if on_rebound is not None:
                         on_rebound(rows[hits], -1-destination[hits], fraction[rows[hits]])
                     exterior[hits] = False

@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import vtk
+from vtk.util.numpy_support import vtk_to_numpy
 
 from cell_point import CellPointData
 from parcel_tracking import ParcelTracker
@@ -99,6 +101,30 @@ class ParcelTrackingTests(unittest.TestCase):
         np.testing.assert_allclose(self.tracker.position(ids), [[.8, .6, .4]])
         np.testing.assert_allclose(self.tracker.u[ids], [[1., 3., 0.]])
 
+    def test_normal_restitution_matches_both_wall_trackers(self):
+        self.tracker.update_velocity = lambda ids, dt: None
+        ids = np.array([0])
+        surfaces = {"walls": self.data.patch_surface("walls")}
+        for e, mu in ((0., 0.), (.35, 0.), (1., 0.), (.97, .09), (.5, 1.), (0., 1.)):
+            with self.subTest(e=e, mu=mu):
+                # A particle reaches y=1 at 0.1 s with x speed 1 m/s.
+                expected_speed = [1.-mu, -2.*e, 0.]
+                expected_position = [.3+.2*(1.-mu), 1.-.4*e, .4]
+                self.tracker.release(ids, np.array([[.2, .8, .4]]), self.data, [1., 2., 0.])
+                patch, _ = self.tracker.advance(ids, .3, 0., [2], restitution=e, tangential_damping=mu)
+                np.testing.assert_array_equal(patch, [-1])
+                np.testing.assert_allclose(self.tracker.u[0], expected_speed, atol=1e-14)
+                np.testing.assert_allclose(self.tracker.position(ids)[0], expected_position)
+
+                boundary = Boundaries(surfaces, {"walls"}, set(), restitution=e, tangential_damping=mu)
+                faces, _ = boundary.first_faces(np.array([[.2, .8, .4]]), np.array([[.5, 1.4, .4]]))
+                end, speed, live = boundary.after_rebound(
+                    faces[0], np.array([.3, 1., .4]), np.array([1., 2., 0.]), None, None, .2,
+                    lambda *args: self.fail("Unexpected second collision"))
+                self.assertTrue(live)
+                np.testing.assert_allclose(speed, expected_speed, atol=1e-14)
+                np.testing.assert_allclose(end, expected_position)
+
     def test_default_wall_reflects_then_escapes_and_stick_is_selectable(self):
         names = ["inlet", "outlet", "walls"]
         surfaces = {name: self.data.patch_surface(name) for name in names}
@@ -149,6 +175,159 @@ class ParcelTrackingTests(unittest.TestCase):
         self.assertAlmostEqual(float(records[1]["y"]), 1.)
         self.assertLess(float(records[-1]["y"]), 1.)
         self.assertAlmostEqual(float(records[-1]["time"]), .1)
+
+    def test_outward_motion_from_roundoff_distance_on_wall(self):
+        boundary = Boundaries({"walls": self.data.patch_surface("walls")}, {"walls"}, set())
+        start = np.array([[.4, np.nextafter(1., 2.), .3]] * 2)
+        faces, at = boundary.first_faces(start, np.array([[.41, 1.00001, .3], [.41, .99, .3]]))
+        self.assertGreaterEqual(faces[0], 0)
+        self.assertEqual(at[0], 0.)
+        self.assertEqual(faces[1], -1)
+
+    def test_small_outward_steps_do_not_accumulate_past_wall(self):
+        boundary = Boundaries({"walls": self.data.patch_surface("walls")}, {"walls"}, set())
+        eps = boundary.hit_tolerance
+        start = np.array([[.4, 1.+.4*eps, .3]])
+        faces, at = boundary.first_faces(start, start + [.001, .3*eps, 0.])
+        self.assertGreaterEqual(faces[0], 0)
+        self.assertEqual(at[0], 0.)
+
+    def test_grazing_contact_crosses_onto_neighbouring_wall_triangle(self):
+        points = vtk.vtkPoints()
+        points.SetDataTypeToDouble()
+        for point in [(-1, 0, 0), (0, -1, 0), (0, 1, 0), (1, 0, -1.e-6)]:
+            points.InsertNextPoint(point)
+        cells = vtk.vtkCellArray()
+        cells.InsertNextCell(3, [0, 1, 2])
+        cells.InsertNextCell(3, [1, 3, 2])
+        surface = vtk.vtkPolyData()
+        surface.SetPoints(points)
+        surface.SetPolys(cells)
+        boundary = Boundaries({"wall": surface}, {"wall"}, set())
+        events = []
+        end, speed, live = boundary.after_rebound(
+            0, np.array([-.125, 0., 1.e-16]), np.array([1., 0., 0.]), None, None, .25,
+            lambda patch, left, point: events.append(left))
+        self.assertTrue(live)
+        self.assertEqual(len(events), 1)
+        self.assertAlmostEqual(events[0], .125, places=7)
+        self.assertLess(end[2], -1.e-6 * end[0])
+        self.assertAlmostEqual(np.linalg.norm(speed), 1.)
+
+        # A sub-tolerance crossing just before the edge can leave the
+        # endpoint well outside the next face, without intersecting it.
+        tol = boundary.hit_tolerance
+        start = np.array([[-.01, 0., -.1*tol]])
+        finish = np.array([[.01, 0., .2*tol]])
+        faces, at = boundary.first_faces(start, finish)
+        self.assertEqual(faces[0], 0)
+        self.assertAlmostEqual(at[0], 1/3)
+        # The same tiny displacement on a single plane is roundoff.
+        faces, _ = boundary.first_faces(start, finish - [.025, 0., 0.])
+        self.assertEqual(faces[0], -1)
+
+    def test_sliding_across_a_crease_from_roundoff_distance(self):
+        points = vtk.vtkPoints()
+        points.SetDataTypeToDouble()
+        for point in [(-1, 0, 0), (0, -1, 0), (0, 1, 0), (1, 0, -.1)]:
+            points.InsertNextPoint(point)
+        cells = vtk.vtkCellArray()
+        cells.InsertNextCell(3, [0, 1, 2])
+        cells.InsertNextCell(3, [1, 3, 2])
+        surface = vtk.vtkPolyData()
+        surface.SetPoints(points)
+        surface.SetPolys(cells)
+        boundary = Boundaries({"wall": surface}, {"wall"}, set(), restitution=0.)
+        tol = boundary.hit_tolerance
+        # First segment starts a few ulps outside. The other crosses the
+        # first triangle by less than the tolerance before reaching the edge.
+        start = np.array([[-.01, 0., .1*tol], [-.01, 0., -.1*tol]])
+        finish = np.array([[.01, 0., .1*tol], [.01, 0., .2*tol]])
+        faces, at = boundary.first_faces(start, finish)
+        np.testing.assert_array_equal(faces, [1, 0])
+        np.testing.assert_allclose(at, [.5, 1/3])
+
+    def test_tangential_motion_on_inclined_wall_does_not_rehit_at_zero_time(self):
+        surface = self.data.patch_surface("walls")
+        xyz = vtk_to_numpy(surface.GetPoints().GetData())
+        xyz[:, 1] += .13*xyz[:, 0]
+        boundary = Boundaries({"walls": surface}, {"walls"}, set())
+        faces, _ = boundary.first_faces(np.array([[.4, .99, .3]]), np.array([[.4, 1.2, .3]]))
+        pos = np.array([.4, 1.052, .3])
+        events = []
+        end, speed, live = boundary.after_rebound(
+            faces[0], pos, np.array([.1, .013, 0.]), np.array([0., 1., 0.]), .1, .005,
+            lambda *event: events.append(event))
+        self.assertTrue(live)
+        self.assertEqual(events, [])
+        self.assertGreater(end[0], pos[0])
+        self.assertAlmostEqual(end[1], 1 + .13*end[0])
+        self.assertAlmostEqual(speed[1], .13*speed[0])
+
+    def test_cyclone_grazing_step_at_1306_ms(self):
+        # Particle 16 at 1.306 s. The rounded chord has a tiny outward
+        # component even though both the velocity and the target point inward.
+        points = vtk.vtkPoints()
+        points.SetDataTypeToDouble()
+        points.InsertNextPoint(-.49190911650657654, -.08441232889890671, .5333333015441895)
+        points.InsertNextPoint(-.49190911650657654, -.08441232889890671, .5666666626930237)
+        points.InsertNextPoint(-.4967951476573944, -.05093556270003319, .5333333015441895)
+        cells = vtk.vtkCellArray()
+        cells.InsertNextCell(3, [0, 1, 2])
+        surface = vtk.vtkPolyData()
+        surface.SetPoints(points)
+        surface.SetPolys(cells)
+        boundary = Boundaries({"wall": surface}, {"wall"}, set())
+        pos = np.array([-.4954849755900712, -.05991223980753198, .5403513293132225])
+        speed = np.array([8.455140043969927e-15, -3.0306686276261073e-14, -.011904569012992172])
+        target = np.array([-1.5089847287582283e-17, 8.4828877947772325e-16, -.011904569012998887])
+        events = []
+        end, _, live = boundary.after_rebound(
+            0, pos, speed, target, .0012149764925531719, .0009999999999998899,
+            lambda *event: events.append(event))
+        self.assertTrue(live)
+        self.assertEqual(events, [])
+        self.assertAlmostEqual(end[2], .5403394247442095, places=14)
+        # The same face still detects a resolvable outward displacement.
+        faces, at = boundary.first_faces(pos[None], (pos - [1.e-7, 0., 0.])[None])
+        self.assertEqual(faces[0], 0)
+        self.assertAlmostEqual(at[0], 0.)
+
+    def test_cyclone_damped_sliding_at_cone_edge(self):
+        # Adjacent triangles 1025/1027 at 5.471 s. The load presses the
+        # particle against both faces and it should move along their edge.
+        points = vtk.vtkPoints()
+        points.SetDataTypeToDouble()
+        for point in [[.3454086482524872, -.0491887927055359, -.4308662712574005],
+                      [.3478236198425293, -.0166930928826332, -.4317887425422668],
+                      [.3574133813381195, -.0169137287884951, -.4043497443199158],
+                      [.3478235602378845, .0166931040585041, -.4317887425422668]]:
+            points.InsertNextPoint(point)
+        cells = vtk.vtkCellArray()
+        cells.InsertNextCell(3, [0, 1, 2])
+        cells.InsertNextCell(3, [1, 3, 2])
+        mesh = vtk.vtkPolyData()
+        mesh.SetPoints(points)
+        mesh.SetPolys(cells)
+        b = Boundaries({"walls": mesh}, {"walls"}, set(), restitution=.97, tangential_damping=.09)
+        pos = np.array([.34801637559042914, -.016697533662304163, -.43123721283166216])
+        v = np.array([-.015732241401860563, .0003502412536731232, -.04501153721121958])
+        target = np.array([-2.5291549995802576e-13, -7.877732320638042e-12, -1.0301060420198038])
+        end, speed, live = b.after_rebound(0, pos, v, target, .10513229202379865, .001,
+                                            lambda *event: None)
+        self.assertTrue(live)
+        self.assertLess(end[2], pos[2])
+        normals = b.normals/np.linalg.norm(b.normals, axis=1)[:, None]
+        np.testing.assert_allclose(normals @ speed, 0., atol=1e-12)
+        self.assertTrue(((normals*(end-b.face_origins)).sum(axis=1) < 1e-12).all())
+
+    def test_too_many_distinct_rebounds_fail_instead_of_hanging(self):
+        boundary = Boundaries({"walls": self.data.patch_surface("walls")}, {"walls"}, set())
+        faces, _ = boundary.first_faces(np.array([[.4, .9, .3]]), np.array([[.4, 1.1, .3]]))
+        # Distinct positive flight times never trigger the zero-progress guard.
+        with self.assertRaisesRegex(ValueError, "1024"):
+            boundary.after_rebound(faces[0], np.array([.4, 1., .3]), np.array([0., 1., 0.]),
+                                   None, None, 1025., lambda *event: None)
 
     def test_wall_directed_drag_returns_after_a_positive_flight_time(self):
         boundary = Boundaries({"walls": self.data.patch_surface("walls")}, {"walls"}, set())

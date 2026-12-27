@@ -1,0 +1,322 @@
+"""Weighted droplet inventories and seekable, self-contained analysis files."""
+import csv
+import io
+import json
+import math
+import sqlite3
+import struct
+import zlib
+from pathlib import Path
+from types import SimpleNamespace
+
+from gas_properties import gas_properties
+
+DEPOSITS = -1
+PARTICLES = -2
+
+
+def positive(value, label):
+    if not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{label}には正の有限値を指定してください。")
+    return value
+
+
+def resolve_gas(config, properties):
+    gas = (properties["rho"].get("value") if "rho" in properties
+           else positive(config.get("gas"), "気体密度"))
+    nu = properties.get("nu", {}).get("value")
+    if "nu" in properties:
+        mu = positive(gas*nu, "気体の粘性係数") if gas and nu else None
+    elif "mu" in properties:
+        mu = properties["mu"].get("value")
+    else:
+        mu = positive(config.get("mu"), "気体の粘性係数")
+    return dict(config, gas=gas, nu=nu, mu=mu, gas_properties=properties)
+
+
+def prepare(config):
+    mode = config["mode"]
+    if mode not in ("count", "rate", "mass"):
+        raise ValueError("投入方式を選択してください。")
+    if config["wall"] not in ("stick", "rebound") or config["engine"] not in ("vtk", "cell", "parcel"):
+        raise ValueError("壁条件または追跡方法が不正です。")
+    inlet_interaction = config.get("inlet_interaction", "escape")
+    if inlet_interaction not in ("escape", "rebound"):
+        raise ValueError("入口に戻った液滴の扱いを選択してください。")
+    if "rebound" in (config["wall"], inlet_interaction):
+        for key, default, label in (("restitution", 1., "法線反発係数"),
+                                    ("tangential_damping", 0., "接線減衰係数")):
+            value = config.get(key, default)
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                raise ValueError(f"{label}は 0 以上 1 以下の数値で指定してください。")
+    rho = positive(config["rho"], "液体密度")
+    properties = config.get("gas_properties", {})
+    if not properties.get("rho", {}).get("field"):
+        positive(config.get("gas"), "気体密度")
+    if config.get("mu") is not None or not any(p.get("field") for p in properties.values()):
+        positive(config.get("mu"), "気体の粘性係数")
+    dt = positive(config["dt"], "時間刻み")
+    positive(config["interval"], "保存間隔")
+    start, end, duration = (config[k] for k in ("start", "end", "duration"))
+    if not all(math.isfinite(x) for x in (start, end, duration)) or end <= start or start+dt <= start:
+        raise ValueError("開始・終了時刻と時間刻みを確認してください。")
+    if duration < 0 or duration > end-start + math.ulp(end):
+        raise ValueError("投入時間は追跡期間内にしてください。")
+    if mode == "rate" and duration <= 0:
+        raise ValueError("質量流量指定には 0 s より長い投入時間が必要です。")
+    if not isinstance(config["seed"], int) or config["seed"] < 0:
+        raise ValueError("乱数シードには 0 以上の整数を指定してください。")
+    for v in [config["gravity"]] + ([] if config["velocity"] is None else [config["velocity"]]):
+        if len(v) != 3 or not all(math.isfinite(x) for x in v):
+            raise ValueError("ベクトルは有限の3成分で指定してください。")
+    outlets = config["outlets"]
+    if not outlets or len(set(outlets)) != len(outlets) or config["inlet"] in outlets:
+        raise ValueError("入口と異なる出口を1つ以上指定してください。")
+    rows = config["rows"]
+    if not rows or len(set(r["diameter"] for r in rows)) != len(rows):
+        raise ValueError("異なる粒径を1つ以上指定してください。")
+    if mode != "count":
+        total = positive(config["amount"], "投入量") * .001 * (duration if mode == "rate" else 1)
+        pct = math.fsum(positive(r["percent"], "質量比") for r in rows)
+        if not math.isclose(pct, 100, rel_tol=0., abs_tol=1e-8):
+            raise ValueError("粒径別の質量比は合計 100 % にしてください。")
+    groups = []
+    for row in rows:
+        d = positive(row["diameter"], "粒径")
+        n = row["count"]
+        if not isinstance(n, int) or n < 1:
+            raise ValueError("各粒径の追跡数は正の整数で指定してください。")
+        one = positive(rho * math.pi/6 * (d * 1e-6)**3, "液滴質量")
+        m = one if mode == "count" else positive(total * row["percent"]/pct / n, "代表粒子質量")
+        groups.append(dict(diameter_um=d, count=n, weight=positive(m/one, "換算個数"),
+                           mass_kg=m, inventory=[]))
+    return groups
+
+
+def surface_data(patches):
+    import vtk
+    from vtk.util.numpy_support import vtk_to_numpy
+    result = []
+    for name, mesh in patches.items():
+        count = mesh.GetNumberOfPolys()
+        if not count:
+            continue
+        if count > 6000:
+            simplify = vtk.vtkDecimatePro()
+            simplify.SetInputData(mesh)
+            simplify.SetTargetReduction(1-6000/count)
+            simplify.BoundaryVertexDeletionOff()
+            simplify.Update()
+            mesh = simplify.GetOutput()
+        points = vtk_to_numpy(mesh.GetPoints().GetData())
+        ids = vtk_to_numpy(mesh.GetPolys().GetConnectivityArray())
+        result.append(dict(name=name, triangles=points[ids].ravel().tolist()))
+    return result
+
+
+class Recorder:
+    """Save live points per frame. Store permanent deposits only once, in event order."""
+    def __init__(self, db, summary, index, progress):
+        import numpy as np
+        self.db, self.index, self.progress = db, index, progress
+        self.summary = summary
+        self.group = summary["groups"][index]
+        self.birth = np.full(self.group["count"], np.nan)
+        self.fate = np.ones(len(self.birth), dtype=np.int32)
+        self.patch = np.full(len(self.birth), -1, dtype=np.int32)
+        self.at = np.full(len(self.birth), summary["end"], dtype=float)
+        self.patch_ids = {name: i for i, name in enumerate(summary["patches"])}
+        self.column = {patch: 5+i for i, patch in enumerate(summary["outlets"])}
+        # Version 2 appends inlet escape after the outlet columns.
+        self.inlet_column = 5+len(self.column)
+        self.counts = [0]*(self.inlet_column+1)
+        self.deposits = []
+        self.step = 0
+
+    def inject(self, ids, times):
+        self.birth[ids] = times
+        self.counts[0] += len(ids)
+
+    def pack(self, xyz, ids, deposited=math.nan):
+        import numpy as np
+        data = np.empty((len(ids), 7), dtype="<f8")
+        data[:, :3] = xyz
+        data[:, 3] = self.birth[ids]
+        data[:, 4] = self.index
+        data[:, 5] = ids
+        data[:, 6] = deposited
+        if not np.isfinite(data[:, :4]).all():
+            raise ValueError("粒子位置または投入時刻が不正です。")
+        return data.tobytes()
+
+    def terminal(self, times, xyz, ids, status, patch):
+        if (self.fate[ids] != 1).any():
+            raise RuntimeError("同じ粒子が複数回終了しました。")
+        col = (self.column[patch] if status == "escaped" else
+               {"deposited": 2, "boundary": 3, "outside": 4}[status])
+        if status == "boundary" and patch == self.summary["inlet"]:
+            col = self.inlet_column
+        self.fate[ids] = col
+        self.at[ids] = times
+        self.patch[ids] = self.patch_ids[patch] if patch else -1
+        self.counts[col] += len(ids)
+        if status == "deposited":
+            self.deposits.append(self.pack(xyz, ids, times))
+
+    def due(self, end):
+        self.step += 1
+        s = self.summary
+        if self.step % 25 == 1:
+            self.progress(self.index, end)
+        # Avoid a nearly duplicate final frame from accumulated roundoff.
+        return end == s["end"] or (self.step % s["stride"] == 0 and
+                                   s["start"]+self.step*s["dt"] < s["end"]-1e-9*s["dt"])
+
+    def save(self, frame, raw):
+        self.db.execute("INSERT INTO points VALUES (?,?,?)",
+                        (self.index, frame, zlib.compress(raw, 1)))
+
+    def snapshot(self, end, ids, xyz):
+        self.counts[1] = len(ids)
+        if sum(self.counts[1:]) != self.counts[0] or (self.fate[ids] != 1).any():
+            raise RuntimeError("粒子の個数収支が一致しません。")
+        frame = len(self.group["inventory"])
+        if len(ids):
+            self.save(frame, self.pack(xyz, ids))
+        self.group["inventory"].append(self.counts.copy())
+        if self.summary["times"][frame] != self.summary["end"]:
+            self.summary["times"][frame] = end
+
+    def finish(self):
+        import numpy as np
+        inventory = self.group["inventory"]
+        if self.counts[0] != len(self.birth):
+            raise RuntimeError("未投入の粒子があります。")
+        # The tracker exits early if all particles have terminated.
+        self.counts[1] = int((self.fate == 1).sum())
+        if self.counts[1] and len(inventory) != len(self.summary["times"]):
+            raise RuntimeError("保存時刻に対応する位置がありません。")
+        while len(inventory) < len(self.summary["times"]):
+            inventory.append(self.counts.copy())
+        if self.deposits:
+            self.save(DEPOSITS, b"".join(self.deposits))
+        if any(sum(row[1:]) != row[0] for row in inventory):
+            raise RuntimeError("保存した収支が一致しません。")
+        # Cross-check the cumulative counters against each particle's last state.
+        final = np.bincount(self.fate, minlength=len(self.counts))
+        if not np.array_equal(final[1:], inventory[-1][1:]) or not np.isfinite(self.birth).all():
+            raise RuntimeError("粒子別の終了状態と集計結果が一致しません。")
+        records = np.rec.fromarrays([self.birth, self.at, self.fate, self.patch],
+                                    formats=["<f8", "<f8", "<i4", "<i4"])
+        self.save(PARTICLES, records.tobytes())
+
+
+def calculate(config, path, progress=lambda group, t: None):
+    """Run in a worker process. Only this process needs NumPy, VTK and the case."""
+    from track_particles import Boundaries, CellPointFlow, Flow, run, wall_names
+    marker = Path(config["case"]).resolve(strict=True)
+    properties = gas_properties(marker)
+    config = resolve_gas(config, properties)
+    groups = prepare(config)
+    flow = (Flow if config["engine"] == "vtk" else CellPointFlow)(marker)
+    flow.enable_gas_fields(properties)
+    patches = flow.boundary_surfaces()
+    outlets = config["outlets"]
+    for name in [config["inlet"], *outlets]:
+        if name not in patches or not patches[name].GetNumberOfPolys():
+            raise ValueError(f"有効な境界面がありません ({name})。候補 {', '.join(patches)}")
+    walls = wall_names(marker) - {config["inlet"], *outlets}
+    inlet_interaction = config.setdefault("inlet_interaction", "escape")
+    if "rebound" in (config["wall"], inlet_interaction):
+        config.setdefault("restitution", 1.)
+        config.setdefault("tangential_damping", 0.)
+    else:
+        config.pop("restitution", None)
+        config.pop("tangential_damping", None)
+    boundaries = Boundaries(patches, walls, set(outlets), config["wall"],
+                            restitution=config.get("restitution", 1.),
+                            tangential_damping=config.get("tangential_damping", 0.),
+                            rebound_inlet=config["inlet"] if inlet_interaction == "rebound" else None)
+    start, end, dt = (config[k] for k in ("start", "end", "dt"))
+    stride = max(1, math.ceil(config["interval"]/dt - 1e-10))
+    frames = math.ceil(((end-start)/dt-1e-9)/stride)
+    times = [start+i*stride*dt for i in range(1, frames)] + [end]
+    summary = dict(config, groups=groups, times=times, stride=stride, walls=sorted(walls),
+                   flow_times=flow.times.tolist(), steady=getattr(flow, "steady", False),
+                   patches=boundaries.names, case=str(marker),
+                   bounds=boundaries.locator.GetDataSet().GetBounds(), version=2)
+    db = sqlite3.connect(path)
+    try:
+        db.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value BLOB)")
+        db.execute("CREATE TABLE points (g INTEGER, frame INTEGER, data BLOB, PRIMARY KEY(g,frame))")
+        def metadata(key, data):
+            raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+            db.execute("INSERT INTO metadata VALUES (?,?)", (key, zlib.compress(raw)))
+        metadata("geometry", surface_data(patches))
+        for index, group in enumerate(groups):
+            progress(index, start)
+            recorder = Recorder(db, summary, index, progress)
+            args = SimpleNamespace(
+                case=marker, patch=config["inlet"], outlet=outlets, wall=[], wall_interaction=config["wall"],
+                start=start, end=end, dt=dt, injection_duration=config["duration"], seed=config["seed"]+index,
+                count=group["count"], diameter=group["diameter_um"]*1e-6, liquid_density=config["rho"],
+                gas_density=config["gas"], gas_viscosity=config["mu"], gas_nu=config["nu"],
+                gravity=config["gravity"],
+                initial_velocity=config["velocity"], tau=0., parcel_tracking=config["engine"] == "parcel",
+                output=None, flow_csv=None, track_interval=None)
+            run(args, flow=flow, patches=patches, boundaries=boundaries, observer=recorder)
+            recorder.finish()
+            progress(index, end)
+        metadata("summary", summary)
+        db.commit()
+        return summary
+    finally:
+        db.close()
+
+
+def particle_csv(db, summary):
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(["diameter_um", "id", "injection_s", "last_s", "status", "patch",
+                     "drops_per_particle", "kg_per_particle"])
+    labels = ["", "active", "deposited", "boundary", "outside", *(["escaped"]*len(summary["outlets"])),
+              "inlet_escape"]
+    for i, group in enumerate(summary["groups"]):
+        row = db.execute("SELECT data FROM points WHERE g=? AND frame=?", (i, PARTICLES)).fetchone()
+        particles = struct.iter_unpack("<ddii", zlib.decompress(row[0]))
+        for pid, (birth, end, fate, patch) in enumerate(particles):
+            name = summary["patches"][patch] if patch >= 0 else ""
+            if name.startswith(("=", "+", "-", "@")):
+                name = "'"+name
+            writer.writerow([group["diameter_um"], pid, birth, end, labels[fate],
+                             name, group["weight"], group["mass_kg"]])
+    return stream.getvalue().encode("utf-8-sig")
+
+
+def read_result(path, key, frame=0, group=-1):
+    """Read selected data without importing the tracking engine or opening OpenFOAM."""
+    db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)
+    try:
+        def meta(name):
+            return zlib.decompress(db.execute("SELECT value FROM metadata WHERE key=?", (name,)).fetchone()[0])
+        if key in ("summary", "geometry"):
+            return meta(key)
+        summary = json.loads(meta("summary"))
+        if key == "particles":
+            return particle_csv(db, summary)
+        if not 0 <= frame < len(summary["times"]) or not -1 <= group < len(summary["groups"]):
+            raise ValueError("指定された時刻または粒径がありません。")
+        chunks = []
+        for i, g in enumerate(summary["groups"]):
+            if group not in (-1, i):
+                continue
+            _, live, deposited, *_ = g["inventory"][frame]
+            for at, n in ((frame, live), (DEPOSITS, deposited)):
+                if n:
+                    row = db.execute("SELECT data FROM points WHERE g=? AND frame=?", (i, at)).fetchone()
+                    chunks.append(zlib.decompressobj().decompress(row[0], 56*n))
+                    if len(chunks[-1]) != 56*n:
+                        raise ValueError("位置データが不足しています。")
+        return b"".join(chunks)
+    finally:
+        db.close()
