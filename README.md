@@ -4,7 +4,7 @@
 
 ## アプリで液滴を投入し、粒径ごとの行き先を調べる
 
-Windows では [start_droplet.cmd](./start_droplet.cmd) をダブルクリックします。仮想環境が有効ならその Python、次に標準の場所にある ParaView 6.1.1 の `pvpython.exe`、それ以外では `python` を使います。通常の Python で追跡する場合は、リポジトリのルートで次を実行します。
+Windows では [start_droplet.cmd](./start_droplet.cmd) をダブルクリックできます。起動には、有効な仮想環境、リポジトリ直下の `.venv`、`PATH` または `Program Files` 配下にある ParaView の `pvpython.exe`、`python` の順で使用します。通常の Python で追跡する場合は、リポジトリのルートで次を実行します。
 
 ```sh
 python -m pip install numpy vtk
