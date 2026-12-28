@@ -116,7 +116,7 @@ function preview() {
         : "1 個の追跡粒子を 1 滴として計算します。";
     $("durationHelp").textContent = m==="rate" ? "一定流量で投入します。0 s は指定できません。" : "0 s で一括投入、正の値で均等に連続投入します。";
     $("sampling").hidden=$("workers").disabled=$("cellCache").disabled=$("engine").value!=="vtk";
-    $("engineHelp").textContent = $("engine").value==="vtk" ? "定常計算は最終保存場を固定し、非定常計算は保存時刻間を補間します。"
+    $("engineHelp").textContent = $("engine").value==="vtk" ? "液滴の半径を考慮して壁面との接触を判定します。定常計算は最終保存場を固定し、非定常計算は保存時刻間を補間します。"
         : "事前に exportCellPoint での出力が必要です。" + ($("engine").value==="parcel" ? " 固定した1時刻のみ使用できます。" : "");
     for (const el of document.querySelectorAll(".ratio")) {
         el.hidden = !weighted;
@@ -370,13 +370,21 @@ async function openResult(name) {
         s.flow_times.length===1 ? "固定場（"+s.flow_times[0]+" s）" :
         "時間補間（"+s.flow_times[0]+" ～ "+s.flow_times.at(-1)+" s）";
     const wall=s.wall==="stick" ? "完全付着" : "反発";
+    const contact=["radius-slide","radius","finite-radius-mitre"].includes(s.contact_model)
+        ? "半径を考慮" : "点粒子";
     const inlet=s.inlet_interaction==="rebound" ? "反発" : "流出";
     const coeffs=wall==="反発" || inlet==="反発" ? "　e = "+(s.restitution??1)+"、μ = "+(s.tangential_damping??0) : "";
-    $("condition").textContent=unit[s.mode]+"　液体密度 "+s.rho+" kg/m³　壁 "+wall+"　入口 "+inlet+coeffs+"　"+field;
+    const conditions=[unit[s.mode]+(s.track_all?"（全滴追跡）":""),"液体密度 "+s.rho+" kg/m³",
+        "壁 "+wall+"（"+contact+"）","入口 "+inlet,coeffs.trim(),field];
+    $("condition").replaceChildren(...conditions.filter(Boolean).map(text=>{
+        const part=document.createElement("span");
+        part.textContent=text;
+        return part;
+    }));
     $("params").textContent=[
         name+"　"+s.case,
         "入口 "+s.inlet+"（"+inlet+"）　出口 "+s.outlets.join(", ")+"　壁 "+s.walls.join(", ")+"（"+wall+"）"+coeffs,
-        "追跡 "+s.engine+" / sphereDrag",
+        "追跡 "+s.engine+" / sphereDrag　壁面判定 "+contact+samplingText(s),
         gasText(s.gas_properties || {}, s.gas, s.mu),
         "初速 "+(s.velocity?s.velocity.join(" ")+" m/s":"投入点の気流速度")+"　重力 "+s.gravity.join(" ")+" m/s²",
         "追跡 "+s.start+" ～ "+s.end+" s　刻み "+s.dt+" s　保存 "+s.stride+" ステップごと　シード "+s.seed+" から順番",

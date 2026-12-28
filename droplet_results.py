@@ -272,19 +272,23 @@ def calculate(config, path, progress=lambda group, t: None):
     else:
         config.pop("restitution", None)
         config.pop("tangential_damping", None)
-    boundaries = Boundaries(patches, walls, set(outlets), config["wall"],
-                            restitution=config.get("restitution", 1.),
-                            tangential_damping=config.get("tangential_damping", 0.),
-                            rebound_inlet=config["inlet"] if inlet_interaction == "rebound" else None)
+    options = dict(wall_interaction=config["wall"], restitution=config.get("restitution", 1.),
+                   tangential_damping=config.get("tangential_damping", 0.),
+                   rebound_inlet=config["inlet"] if inlet_interaction == "rebound" else None)
+    model = config.get("contact_model", "radius-slide") if config["engine"] == "vtk" and walls else "point"
+    # Original geometry is for display only. Build a locator just for the
+    # collision surface used by the current diameter (or one shared point model).
+    bounds = [p.GetBounds() for p in patches.values() if p.GetNumberOfPolys()]
+    bounds = [(max if i % 2 else min)(axis) for i, axis in enumerate(zip(*bounds))]
+    boundaries = Boundaries(patches, walls, set(outlets), **options) if model == "point" else None
     start, end, dt = (config[k] for k in ("start", "end", "dt"))
     stride = max(1, math.ceil(config["interval"]/dt - 1e-10))
     frames = math.ceil(((end-start)/dt-1e-9)/stride)
     times = [start+i*stride*dt for i in range(1, frames)] + [end]
-    summary = dict(config, groups=groups, times=times, stride=stride, walls=sorted(walls),
+    summary = dict(config, groups=groups, times=times, stride=stride, walls=sorted(walls), contact_model=model,
                    workers_used=workers, cache_used=cache,
                    flow_times=flow.times.tolist(), steady=getattr(flow, "steady", False),
-                   patches=boundaries.names, case=str(marker),
-                   bounds=boundaries.locator.GetDataSet().GetBounds(), version=2)
+                   patches=list(patches), case=str(marker), bounds=bounds, version=2)
     db = sqlite3.connect(path)
     try:
         db.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value BLOB)")
@@ -305,7 +309,11 @@ def calculate(config, path, progress=lambda group, t: None):
                 initial_velocity=config["velocity"], tau=0., parcel_tracking=config["engine"] == "parcel",
                 output=None, flow_csv=None, track_interval=None)
             if group["count"]:
-                run(args, flow=flow, patches=patches, boundaries=boundaries, observer=recorder)
+                contact = boundaries
+                if model != "point":
+                    from finite_wall import contact_boundaries
+                    contact = contact_boundaries(patches, walls, set(outlets), args, model, **options)
+                run(args, flow=flow, patches=patches, boundaries=contact, observer=recorder)
             recorder.finish()
             progress(index, end)
         metadata("summary", summary)

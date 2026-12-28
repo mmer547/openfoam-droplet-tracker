@@ -458,7 +458,32 @@ class DropletResultsTests(unittest.TestCase):
             hit = records[np.isfinite(records[:, 6])]
             self.assertEqual(len(hit), inventory[frame][2])
             self.assertTrue((hit[:, 6] <= t).all())
-            np.testing.assert_allclose(hit[:, 2], 0, atol=1e-8)
+            # The stored coordinate is the centre, one radius above the wall.
+            np.testing.assert_allclose(hit[:, 2], .001, atol=1e-12)
+
+    def test_vtk_default_uses_each_radius_and_preserves_original_geometry(self):
+        c = dict(self.config, rows=[dict(diameter=d, count=60) for d in (2000, 100000)],
+                 duration=0., interval=.05, velocity=[1., 0., -10.])
+        new = self.folder/"finite.drops"
+        old = self.folder/"point.drops"
+        s = calculate(c, new)
+        point = calculate(dict(c, contact_model="point"), old)
+        self.assertEqual(s["contact_model"], "radius-slide")
+        self.assertEqual(point["contact_model"], "point")
+        self.assertEqual(s["bounds"], [0., 1., 0., 1., 0., 1.])
+        self.assertEqual(read_result(new, "geometry"), read_result(old, "geometry"))
+        for i, r in enumerate((.001, .05)):
+            hit = points(new, len(s["times"])-1, i)
+            self.assertEqual(len(hit), 60)
+            self.assertTrue(np.isfinite(hit[:, 6]).all())
+            np.testing.assert_allclose(hit[:, 2], r, atol=1e-12)
+            self.assertTrue(((hit[:, 1] >= r) & (hit[:, 1] <= 1-r)).all())
+            np.testing.assert_allclose(points(old, len(s["times"])-1, i)[:, 2], 0., atol=1e-12)
+
+    def test_impossible_radius_reports_diameter(self):
+        c = dict(self.config, rows=[dict(diameter=1000000, count=1)])
+        with self.assertRaisesRegex(ValueError, "粒径.*µm"):
+            calculate(c, self.folder/"blocked.drops")
 
     def test_rebounds_are_not_terminal_events(self):
         result = self.folder/"rebound.sqlite"
@@ -469,7 +494,7 @@ class DropletResultsTests(unittest.TestCase):
             self.assertEqual(row, [24, 24, 0, 0, 0, 0, 0, 0])
             records = points(result, frame)
             self.assertTrue(np.isnan(records[:, 6]).all())
-            self.assertTrue(((records[:, 2] >= 0) & (records[:, 2] <= 1)).all())
+            self.assertTrue(((records[:, 2] >= .001-1e-12) & (records[:, 2] <= .999+1e-12)).all())
 
     def test_wall_restitution_is_saved_and_controls_bounce_height(self):
         c = dict(self.config, rows=[dict(diameter=2000, count=24)], duration=0.,
