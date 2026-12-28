@@ -1,0 +1,28 @@
+#!/bin/bash
+# Run from the repository root. Preserve the template and all previous results.
+source /usr/lib/openfoam/openfoam2606/etc/bashrc
+set -eo pipefail
+case "$WM_PROJECT_VERSION" in
+    v2606|2606) ;;
+    *) echo "OpenFOAM v2606 required"; exit 1 ;;
+esac
+for tool in blockMesh checkMesh simpleFoam; do command -v "$tool"; done
+mkdir -p droplet-results
+dest=droplet-results/${1:-tee-v2606}
+mkdir "$dest"
+cp -r validation/tee/0 validation/tee/constant validation/tee/system "$dest/"
+cd "$dest"
+echo "Working directory: $PWD"
+run() {
+    echo "Running $1 (log.$1)"
+    "$@" > "log.$1" 2>&1 || { tail -n 40 "log.$1"; exit 1; }
+}
+run blockMesh
+run checkMesh
+grep -q 'Mesh OK\.' log.checkMesh || { tail -n 35 log.checkMesh; exit 1; }
+awk '$1 == "cells:" {n=$2} END {print n, "cells"; exit !(n == 8192 && n <= 10000)}' log.checkMesh
+run simpleFoam
+tail -n 14 log.simpleFoam
+grep -q '^End' log.simpleFoam
+touch tee.foam
+echo "OpenFOAM finished. Ready for the particle balance check."
