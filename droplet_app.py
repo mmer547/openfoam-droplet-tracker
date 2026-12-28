@@ -13,7 +13,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from droplet_results import prepare, read_result, resolve_gas
+from droplet_results import injection_groups, prepare, read_result, resolve_gas
 from gas_properties import gas_properties
 
 ROOT = Path(__file__).resolve().parent
@@ -28,9 +28,14 @@ def checked_defaults(data):
     settings["amount"] = data.get("amount")
     settings["restitution"] = data.get("restitution", 1)
     settings["tangential_damping"] = data.get("tangential_damping", 0)
+    if data.get("track_all"):
+        settings["track_all"] = data["track_all"]
     settings["rows"] = [dict(diameter=r["diameter"], count=r.get("count"), percent=r.get("percent"))
                         for r in data["rows"]]
-    prepare(settings, for_defaults=True)
+    groups = prepare(settings, for_defaults=True)
+    if settings.get("track_all"):
+        for i, row in enumerate(settings["rows"]):
+            row["count"] = groups[i]["count"] if groups else None
     return settings
 
 
@@ -236,6 +241,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def api(self, data):
         jobs = self.server.jobs
+        if self.path == "/drop-counts":
+            return injection_groups(dict(data, track_all=True))
         if self.path == "/defaults":
             return jobs.defaults(data)
         if self.path == "/list":

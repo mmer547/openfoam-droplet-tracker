@@ -72,16 +72,22 @@
               <label><input type="radio" name="mode" value="mass">総質量</label>
             </div>
             <label id="amountBox" hidden><span id="amountText"></span><input id="amount" type="number" step="any" min="0"></label>
+            <label id="trackAllBox" hidden><input id="trackAll" type="checkbox">質量から液滴数を計算して全滴を追跡</label>
             <p class="muted" id="weightHelp"></p>
             <div class="scroll"><table class="entry">
               <thead><tr><th>粒径 [µm]</th><th id="countLabel">液滴数 [個]</th><th class="ratio">質量比 [%]</th><th>投入質量 [mg]</th><th></th></tr></thead>
               <tbody id="rows"></tbody>
             </table></div>
-            <div class="between"><button type="button" id="add">＋ 粒径を追加</button><span id="fraction"></span></div>
+            <div class="between">
+              <button type="button" id="add">＋ 粒径を追加</button>
+              <button type="button" id="equalMass" hidden>質量を均等に配分</button>
+              <span id="fraction"></span>
+            </div>
             <div class="preview">
               <h3>粒径別の投入質量 <span>[mg]</span></h3>
               <div id="massChart"></div>
               <div class="between totals"><span id="nTotal"></span><strong id="mTotal"></strong></div>
+              <p class="muted" id="rounding" role="status" hidden></p>
             </div>
             <p class="muted">各粒径で同じ入口と投入期間を使用します。投入位置は入口の面積に比例して選びます。</p>
           </div>

@@ -68,6 +68,8 @@ def prepare(config, *, for_defaults=False):
         outlets = config["outlets"]
         if not outlets or len(set(outlets)) != len(outlets) or config["inlet"] in outlets:
             raise ValueError("入口と異なる出口を1つ以上指定してください。")
+    if groups and not any(g["count"] for g in groups):
+        raise ValueError("全粒径で四捨五入後の液滴数が0個です。投入量を増やしてください。")
     return groups
 
 
@@ -76,6 +78,9 @@ def injection_groups(config, *, for_defaults=False):
     mode = config["mode"]
     if mode not in ("count", "rate", "mass"):
         raise ValueError("投入方式を選択してください。")
+    all_drops = config.get("track_all", False)
+    if not isinstance(all_drops, bool) or (all_drops and mode not in ("mass", "rate")):
+        raise ValueError("質量から全滴を追跡するには総質量または質量流量を指定してください。")
     rho = config["rho"]
     if not for_defaults or rho is not None:
         positive(rho, "液体密度")
@@ -91,15 +96,28 @@ def injection_groups(config, *, for_defaults=False):
     groups = []
     for row in rows:
         d = positive(row["diameter"], "粒径")
-        n = row["count"]
-        if not isinstance(n, int) or n < 1:
+        n = row.get("count")
+        if not all_drops and (not isinstance(n, int) or n < 1):
             raise ValueError("各粒径の追跡数は正の整数で指定してください。")
         if for_defaults and rho is None:
             continue
         one = positive(rho * math.pi/6 * (d * 1e-6)**3, "液滴質量")
-        m = one if mode == "count" else positive(total * row["percent"]/pct / n, "代表粒子質量")
+        m = one
+        if mode != "count":
+            target = positive(total * row["percent"]/pct, "粒径別の投入質量")
+            if all_drops:
+                # Round half up per size, without rescaling the mass of a physical drop.
+                drops = positive(target / one, "液滴数")
+                fraction, whole = math.modf(drops)
+                # Converting g to kg and µm to m can put a half tie a few ulps below .5.
+                tolerance = min(4 * math.ulp(drops), 1e-10)
+                n = int(whole) + int(fraction >= .5 - tolerance)
+            else:
+                m = positive(target / n, "代表粒子質量")
         groups.append(dict(diameter_um=d, count=n, weight=positive(m/one, "換算個数"),
                            mass_kg=m, inventory=[]))
+    if all_drops and sum(g["count"] for g in groups) > 2**53-1:
+        raise ValueError("液滴数が画面で正確に扱える整数の範囲を超えています。投入量を減らしてください。")
     return groups
 
 
@@ -228,6 +246,8 @@ def calculate(config, path, progress=lambda group, t: None):
     properties = gas_properties(marker)
     config = resolve_gas(config, properties)
     groups = prepare(config)
+    if config.get("track_all"):
+        config["rows"] = [dict(r, count=g["count"]) for r, g in zip(config["rows"], groups)]
     flow = (Flow if config["engine"] == "vtk" else CellPointFlow)(marker)
     flow.enable_gas_fields(properties)
     patches = flow.boundary_surfaces()
@@ -274,7 +294,8 @@ def calculate(config, path, progress=lambda group, t: None):
                 gravity=config["gravity"],
                 initial_velocity=config["velocity"], tau=0., parcel_tracking=config["engine"] == "parcel",
                 output=None, flow_csv=None, track_interval=None)
-            run(args, flow=flow, patches=patches, boundaries=boundaries, observer=recorder)
+            if group["count"]:
+                run(args, flow=flow, patches=patches, boundaries=boundaries, observer=recorder)
             recorder.finish()
             progress(index, end)
         metadata("summary", summary)

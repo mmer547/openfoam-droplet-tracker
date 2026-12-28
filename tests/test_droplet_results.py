@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 
 from droplet_app import Jobs, case_info
-from droplet_results import calculate, prepare, read_result
+from droplet_results import calculate, injection_groups, prepare, read_result
 from gas_properties import gas_properties
 from test_parcel_tracking import two_boxes
 from track_particles import CellPointFlow, Flow, sample_surface
@@ -312,6 +312,60 @@ class DropletResultsTests(unittest.TestCase):
                 self.assertAlmostEqual(actual, expected)
                 self.assertAlmostEqual(inventory[i, -1, 1:].sum() * g["mass_kg"], expected)
         np.testing.assert_array_equal(*histories)
+
+    def test_track_all_mass_and_rate_use_one_particle_per_drop(self):
+        # 0.001 g of water split equally between 100 µm and 200 µm.
+        rows = [dict(diameter=100, percent=50), dict(diameter=200, percent=50, count=999)]
+        for mode, amount in (("mass", .001), ("rate", .002)):
+            c = dict(self.config, mode=mode, amount=amount, rho=1000., track_all=True, rows=rows)
+            result = self.folder/(mode+".drops")
+            preview = injection_groups(c)
+            s = calculate(c, result)
+            self.assertEqual([r["count"] for r in s["rows"]], [955, 119])
+            self.assertTrue(s["track_all"])
+            for g, p in zip(s["groups"], preview):
+                self.assertEqual(g["count"], p["count"])
+                self.assertEqual(g["weight"], 1)
+                mass = 1000 * 4/3 * math.pi * (g["diameter_um"] * 5e-7)**3
+                self.assertTrue(math.isclose(g["mass_kg"], mass))
+                self.assertLessEqual(abs(g["count"] * mass - 5e-7), mass / 2)
+                self.assertEqual(sum(g["inventory"][-1][1:]), g["count"])
+            records = list(csv.DictReader(read_result(result, "particles").decode("utf-8-sig").splitlines()))
+            self.assertEqual(len(records), 1074)
+            self.assertTrue(all(float(r["drops_per_particle"]) == 1 for r in records))
+            self.assertEqual(len(points(result, 1)), 1074)
+
+    def test_full_drop_rounding_and_empty_sizes(self):
+        one_g = 1000 * math.pi/6 * .001**3 * 1000
+        c = dict(self.config, mode="mass", rho=1000., track_all=True,
+                 rows=[dict(diameter=1000, percent=50), dict(diameter=10000, percent=50)])
+        for fraction, count in ((.49, 0), (.5, 1), (1.49999, 1), (1.5, 2), (2.5, 3)):
+            c["amount"] = 2 * fraction * one_g
+            self.assertEqual([g["count"] for g in injection_groups(c)], [count, 0])
+        result = self.folder/"zero.drops"
+        s = calculate(c, result)
+        self.assertFalse(np.any(s["groups"][1]["inventory"]))
+        self.assertEqual(len(points(result, 1, 1)), 0)
+        self.assertEqual(len(read_result(result, "particles").splitlines()), 4)
+        with self.assertRaisesRegex(ValueError, "0個"):
+            prepare(dict(c, amount=one_g*.1))
+        with self.assertRaises(ValueError):
+            prepare(dict(c, mode="count"))
+
+    def test_full_drop_defaults_recompute_after_density_change(self):
+        jobs = Jobs(self.folder)
+        c = dict(self.config, inlet_interaction="escape", mode="mass", amount=.001,
+                 track_all=True, rho=None, rows=[dict(diameter=100, percent=100)])
+        jobs.defaults({"settings": c})
+        saved = jobs.defaults({})
+        self.assertTrue(saved["track_all"])
+        self.assertIsNone(saved["rows"][0]["count"])
+        saved["rho"] = 1000
+        updated = jobs.defaults({"settings": saved})
+        self.assertEqual(updated["rows"][0]["count"], 1910)
+        self.assertEqual(injection_groups(dict(updated, rho=2000))[0]["count"], 955)
+        large = injection_groups(dict(updated, amount=1., rows=[dict(diameter=20, percent=100)]))
+        self.assertEqual(large[0]["count"], 238732415)
 
     def test_exported_flow_recorders(self):
         # Existing two-box export has length 2 m and U = (4,0,0) m/s.

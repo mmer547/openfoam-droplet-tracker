@@ -224,7 +224,8 @@
                 `<div style="--c:${color(index)}">${label} [${symbol}]<strong>${format(value)}</strong></div>`).join("");
             const tracked = groups.reduce((s, g, i) => s + (group < 0 || group === i ? g.inventory[frame][0] : 0), 0);
             $(".da-note").textContent = `${selected()}　${time}　投入済みの追跡粒子 ${format(tracked)} 個。` +
-                (summary.mode !== "count" ? " 個数は代表粒子の重みから換算した液滴数です。" : "") +
+                (summary.track_all ? " 質量から粒径別の滴数を四捨五入し、1滴ずつ追跡しています。" :
+                    summary.mode !== "count" ? " 個数は代表粒子の重みから換算した液滴数です。" : "") +
                 (percent() ? " 各時刻の累積投入量に対する割合です。投入前は「—」で示します。" : "") +
                 (summary.version >= 2 ? " 入口からの流出は全出口の累積流出に含めません。" :
                     " 旧形式の結果では入口からの流出は「その他境界」に含まれます。");

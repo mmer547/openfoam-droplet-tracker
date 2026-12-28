@@ -5,6 +5,8 @@ const fmt = n => Number.isFinite(n) ? Number(n.toPrecision(7)).toLocaleString("j
     {maximumSignificantDigits:7}) : "—";
 const unit = {count:"実液滴数", rate:"質量流量", mass:"総質量"};
 const mode = () => $("setupForm").elements.mode.value;
+const trackAll = () => mode()!=="count" && $("trackAll").checked;
+const integer = n => Number.isSafeInteger(n) ? n.toLocaleString("ja-JP") : "—";
 const analysis = createAnalysis($("analysis")), viewer = createViewer($("viewer"));
 let tab = "setup", current = "", summary, geometry, renderId = 0, checkedCase = "", pollTimer;
 let gasProperties = {};
@@ -35,6 +37,11 @@ function addRow(diameter="", count=1000, percent="") {
         const td = row.insertCell();
         if (step === "any" && td.cellIndex === 2) td.className="ratio";
         td.append(field);
+        if (td.cellIndex === 1) {
+            const result = document.createElement("span");
+            result.className="computed";
+            td.append(result);
+        }
     }
     row.insertCell();
     const del = document.createElement("button");
@@ -102,8 +109,10 @@ function preview() {
     $("amount").disabled = !weighted;
     $("amount").required = weighted;
     $("amountText").textContent = m==="rate" ? "液体の質量流量 [g/s]" : "液体の総質量 [g]";
-    $("countLabel").textContent = weighted ? "追跡数 [個]" : "液滴数 [個]";
-    $("weightHelp").textContent = weighted ? "質量比と代表粒子の追跡数を粒径ごとに指定します。液滴数は質量から換算します。"
+    $("trackAllBox").hidden=$("equalMass").hidden=!weighted;
+    $("countLabel").textContent = trackAll() ? "液滴数 [個]（自動）" : weighted ? "追跡数 [個]" : "液滴数 [個]";
+    $("weightHelp").textContent = trackAll() ? "粒径ごとの質量を1滴の質量で割り、四捨五入します。同じ質量なら粒径が半分になると滴数は約8倍です。"
+        : weighted ? "質量比と代表粒子の追跡数を粒径ごとに指定します。液滴数は質量から換算します。"
         : "1 個の追跡粒子を 1 滴として計算します。";
     $("durationHelp").textContent = m==="rate" ? "一定流量で投入します。0 s は指定できません。" : "0 s で一括投入、正の値で均等に連続投入します。";
     $("engineHelp").textContent = $("engine").value==="vtk" ? "定常計算は最終保存場を固定し、非定常計算は保存時刻間を補間します。"
@@ -113,14 +122,81 @@ function preview() {
         if (el.firstElementChild) el.firstElementChild.disabled = !weighted;
     }
     const data = rows(), ratio = data.reduce((a,r)=>a+r.percent,0);
-    const masses = data.map(r => weighted ? r.percent/100*number("amount")*1000*(m==="rate" ? number("duration"):1)
-        : number("rho")*Math.PI/6*(r.diameter*1e-6)**3*r.count*1e6);
-    const max = Math.max(...masses), n = data.reduce((a,r)=>a+r.count,0);
-    $("massChart").replaceChildren();
+    $("fraction").textContent = weighted ? "質量比の合計　"+fmt(ratio)+" %" : "";
+    const invalidRatio = weighted && !(Math.abs(ratio-100)<=1e-8);
+    $("fraction").classList.toggle("invalid",invalidRatio);
+    if (invalidRatio) $("fraction").textContent+="　合計を 100 % にしてください。";
     data.forEach((r,i) => {
         const row = $("rows").rows[i];
-        row.cells[3].textContent = fmt(masses[i]);
+        const percent=row.cells[2].firstElementChild;
+        percent.setCustomValidity(r.percent<=0 ? "質量比を正の値にしてください。" :
+            invalidRatio && i===0 ? "合計が 100 % になるように調整してください。" : "");
+        const field = row.cells[1].firstElementChild;
+        field.hidden=field.disabled=trackAll();
+        row.cells[1].querySelector(".computed").hidden=!trackAll();
         row.querySelector("button").disabled = data.length===1;
+    });
+    previewInjection(data);
+    const delta = number("dt"), span = number("end")-number("start");
+    const step = Math.max(1,Math.ceil(number("interval")/delta-1e-10))*delta;
+    const duration=number("duration");
+    $("end").setCustomValidity(span<=0 ? "終了時刻は開始時刻より後にしてください。" : "");
+    $("duration").setCustomValidity(m==="rate" && duration===0 ? "質量流量を指定するときは正の投入時間が必要です。" :
+        span>0 && duration>span+Number.EPSILON*Math.abs(number("end")) ? "投入時間は "+fmt(span)+" s 以下にしてください。" : "");
+    for (const field of document.querySelectorAll("#rho,#gas,#mu,#dt,#interval,#amount,.entry td:first-child input")) {
+        field.setCustomValidity(field.valueAsNumber<=0 ? "0 より大きな値を指定してください。" : "");
+    }
+    $("schedule").textContent = span>0 && Number.isFinite(step) && step>0 && number("interval")>0 && duration>=0 && $("duration").validity.valid ? "投入終了 "+fmt(number("start")+number("duration"))+
+        " s　／　"+fmt(step)+" s ごとに保存（最終時刻を含む）" : "時刻と保存間隔を確認してください。";
+}
+
+let previewId=0, planKey, planRequest, dropCount=0;
+async function previewInjection(data) {
+    const id=++previewId, m=mode(), all=trackAll();
+    const target=number("amount")*1000*(m==="rate" ? number("duration") : 1);
+    const note=$("rounding");
+    note.hidden=!all;
+    dropCount=0;
+    let masses;
+    if (all) {
+        const request={mode:m,amount:number("amount"),duration:number("duration"),rho:number("rho"),
+            rows:data.map(({diameter,percent})=>({diameter,percent}))};
+        const key=JSON.stringify(request);
+        if (key!==planKey) {
+            planKey=key;
+            planRequest=api("drop-counts",request);
+            for (const row of $("rows").rows) {
+                row.cells[1].querySelector(".computed").textContent=row.cells[3].textContent="—";
+            }
+            $("massChart").replaceChildren();
+            $("nTotal").textContent=$("mTotal").textContent="";
+            note.textContent="液滴数を計算しています…";
+        }
+        let groups;
+        try {
+            groups=await planRequest;
+        } catch(exc) {
+            if(id!==previewId) return;
+            planKey=null;
+            note.classList.add("warning");
+            note.textContent=exc.message;
+            return;
+        }
+        if(id!==previewId) return;
+        data.forEach((r,i)=>{
+            r.count=groups[i].count;
+            $("rows").rows[i].cells[1].querySelector(".computed").textContent=integer(r.count);
+        });
+        masses=groups.map(g=>g.mass_kg*g.count*1e6);
+    } else {
+        masses=data.map(r=>m==="count" ? number("rho")*Math.PI/6*(r.diameter*1e-6)**3*r.count*1e6
+            : r.percent/100*target);
+    }
+    const max = Math.max(...masses), n = data.reduce((a,r)=>a+r.count,0);
+    const actual=masses.reduce((a,b)=>a+b,0);
+    $("massChart").replaceChildren();
+    data.forEach((r,i) => {
+        $("rows").rows[i].cells[3].textContent = fmt(masses[i]);
         if (!(max>0) || !Number.isFinite(r.diameter)) return;
         const bar = document.createElement("div");
         bar.className="massbar";
@@ -130,15 +206,18 @@ function preview() {
         bar.append(fmt(r.diameter)+" µm",track,fmt(masses[i]));
         $("massChart").append(bar);
     });
-    if (!max || max<0) $("massChart").textContent = weighted ? "投入量と質量比を入力してください。" : "液体密度を入力すると質量を表示します。";
-    $("fraction").textContent = weighted ? "質量比の合計　"+fmt(ratio)+" %" : "";
-    $("fraction").style.color = Math.abs(ratio-100)<1e-8 ? "#146c35" : "#b42318";
-    $("nTotal").textContent = "追跡粒子　"+fmt(n)+" 個";
-    $("mTotal").textContent = "合計　"+fmt(masses.reduce((a,b)=>a+b,0))+" mg";
-    const delta = number("dt"), span = number("end")-number("start");
-    const step = Math.max(1,Math.ceil(number("interval")/delta-1e-10))*delta;
-    $("schedule").textContent = span>0 && step>0 ? "投入終了 "+fmt(number("start")+number("duration"))+
-        " s　／　"+fmt(step)+" s ごとに保存（最終時刻を含む）" : "時刻と保存間隔を確認してください。";
+    if (!all && !(max>0)) $("massChart").textContent = m!=="count" ? "投入量と質量比を入力してください。" : "液体密度を入力すると質量を表示します。";
+    $("nTotal").textContent = (all ? "全滴追跡　" : "追跡粒子　")+integer(n)+" 個";
+    $("mTotal").textContent = (all ? "丸め後　" : "合計　")+fmt(actual)+" mg";
+    if (all) {
+        dropCount=n;
+        const zero=data.filter(r=>!r.count).map(r=>fmt(r.diameter)+" µm");
+        const diff=actual-target;
+        note.classList.toggle("warning",zero.length>0 || n>=100000);
+        note.textContent="指定 "+fmt(target)+" mg　差 "+(diff>0?"+":"")+fmt(diff)+" mg"+
+            (zero.length ? "\n"+zero.join("、")+" は0滴です。"+(!n?"投入量を増やしてください。":"") : "")+
+            (n>=100000 ? "\n全滴の追跡には多くのメモリと保存容量が必要です。" : "");
+    }
 }
 function edited() {
     $("defaultsStatus").textContent="";
@@ -146,6 +225,11 @@ function edited() {
 }
 $("setupForm").oninput=edited;
 $("add").onclick=()=>{const r=addRow(); edited(); r.querySelector("input").focus();};
+$("equalMass").onclick=()=>{
+    const list=$("rows").rows;
+    for (const r of list) r.cells[2].firstElementChild.value=100/list.length;
+    edited();
+};
 function syncOutlets() {
     for (const el of $("outlets").querySelectorAll("input")) {
         el.disabled=el.value===$("inlet").value;
@@ -197,6 +281,10 @@ function vec(id) {
 function settings() {
     const c=Object.fromEntries(numeric.map(k=>[k,$(k).value==="" ? null : number(k)]));
     const data=rows();
+    if(trackAll()) {
+        c.track_all=true;
+        for(const r of data) delete r.count;
+    }
     return {...c,wall:$("wall").value,engine:$("engine").value,mode:mode(),
         amount:$("amount").value==="" ? null : number("amount"),inlet_interaction:$("inletInteraction").value,
         restitution:number("restitution"),tangential_damping:number("damping"),
@@ -219,6 +307,9 @@ $("setupForm").onsubmit=async e=>{
     try {
         const c=inputs();
         if (!checkedCase || !c.inlet || !c.outlets.length) throw Error("境界・物性を取得し、投入入口と流出先を選択してください。");
+        if (c.track_all && !dropCount) throw Error("粒径別の液滴数と投入質量を確認してください。");
+        if (c.track_all && dropCount>=100000 &&
+            !confirm(integer(dropCount)+" 個すべてを追跡します。メモリや保存容量が不足する場合があります。計算を開始しますか？")) return;
         $("inputs").disabled=true;
         await report(await api("start",c));
     } catch(exc) { $("inputs").disabled=false; error(exc.message); }
@@ -282,8 +373,9 @@ async function openResult(name) {
         "初速 "+(s.velocity?s.velocity.join(" ")+" m/s":"投入点の気流速度")+"　重力 "+s.gravity.join(" ")+" m/s²",
         "追跡 "+s.start+" ～ "+s.end+" s　刻み "+s.dt+" s　保存 "+s.stride+" ステップごと　シード "+s.seed+" から順番",
         "投入時間 "+s.duration+" s　"+unit[s.mode]+(s.mode==="count"?"":" "+s.amount+(s.mode==="mass"?" g":" g/s")),
-        ...s.groups.map((g,i)=>g.diameter_um+" µm　追跡 "+fmt(g.count)+" 個　"+fmt(g.weight)+" 滴/個　"+
-                         fmt(g.mass_kg*g.count*1e6)+" mg"+(s.mode==="count"?"":"　"+s.rows[i].percent+" %"))
+        ...(s.track_all ? ["全滴追跡　丸め後の総質量 "+fmt(s.groups.reduce((a,g)=>a+g.mass_kg*g.count,0)*1e6)+" mg"] : []),
+        ...s.groups.map((g,i)=>g.diameter_um+" µm　追跡 "+integer(g.count)+" 個　"+fmt(g.weight)+" 滴/個　"+
+                         fmt(g.mass_kg*g.count*1e6)+" mg"+(s.mode==="count"?"":"　指定質量比 "+s.rows[i].percent+" %"))
     ].join("\n");
     await show(tab==="viewer"?"viewer":"analysis");
 }
@@ -308,9 +400,10 @@ function applySettings(s) {
     $("damping").value=s.tangential_damping??0;
     $("inletInteraction").value=s.inlet_interaction??"escape";
     $("setupForm").elements.mode.value=s.mode;
+    $("trackAll").checked=!!s.track_all;
     $("gravity").value=s.gravity.join(" "); $("velocity").value=s.velocity?.join(" ")||"";
     $("rows").replaceChildren();
-    s.rows.forEach(r=>addRow(r.diameter,r.count,r.percent??""));
+    s.rows.forEach(r=>addRow(r.diameter,s.track_all ? 1000 : r.count,r.percent??""));
     preview();
 }
 $("reuse").onclick=handle(async()=>{
