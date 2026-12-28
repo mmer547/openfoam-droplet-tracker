@@ -110,6 +110,26 @@ class Jobs:
         self.lock = threading.Lock()
         self.status = {"state": "idle"}
         self.process = None
+        self.placement_lock = threading.Lock()
+        self.placement = None
+
+    def placement_data(self, path, data):
+        from droplet_tracker.injection import Placement
+        marker = Path(data["case"]).expanduser().resolve()
+        engine = data["engine"]
+        # ThreadingHTTPServer can receive overlapping slice requests. A VTK reader
+        # and its caches must only be accessed from one request at a time.
+        with self.placement_lock:
+            if (path == "/placement" or self.placement is None or
+                    self.placement.flow.marker != marker or self.placement.engine != engine):
+                case_info(str(marker))
+                self.placement = None
+                self.placement = Placement(marker, engine)
+            if path == "/placement":
+                return self.placement.geometry(data)
+            if path == "/slice":
+                return self.placement.slice(data)
+            return self.placement.preview(data)
 
     def _save_json(self, path, settings):
         body = json.dumps(settings, allow_nan=False, indent=2)
@@ -156,6 +176,8 @@ class Jobs:
         config["case"] = info["case"]
         groups = prepare(resolve_gas(config, info["gas_properties"]))
         workers, cache = sampling_settings(config, groups)
+        with self.placement_lock:
+            self.placement = None
         with self.lock:
             if self.status["state"] in ("running", "stopping", "saving"):
                 raise ValueError("計算中です。")
@@ -237,7 +259,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.partition("?")[0]
         if path == "/":
             path = "/index.html"
-        if path not in ("/index.html", "/app.js", "/app.css", "/viewer.js", "/analysis.js"):
+        if path not in ("/index.html", "/app.js", "/app.css", "/viewer.js", "/analysis.js",
+                        "/placement.js", "/placement.css", "/sources.js", "/sources.css"):
             return self.send_error(404)
         file = WEB/path[1:]
         mime = {".html":"text/html", ".js":"text/javascript", ".css":"text/css"}[file.suffix]
@@ -282,6 +305,8 @@ class Handler(BaseHTTPRequestHandler):
             return dict(path=choose_case())
         if self.path == "/case":
             return case_info(data["case"])
+        if self.path in ("/placement", "/slice", "/preview"):
+            return jobs.placement_data(self.path, data)
         if self.path == "/start":
             return jobs.start(data)
         if self.path == "/stop":

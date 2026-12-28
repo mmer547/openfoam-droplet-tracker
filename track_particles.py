@@ -179,9 +179,12 @@ class Flow:
         for name in self.gas_fields:
             self.reader.SetCellArrayStatus(name, 1)
 
-    def boundary_surfaces(self):
+    def boundary_surfaces(self, *, geometry_only=False):
         self.reader.EnableAllPatchArrays()
         try:
+            if geometry_only:
+                self.reader.SetPatchArrayStatus("internalMesh", 0)
+                self.reader.SetCellArrayStatus("U", 0)
             self.reader.UpdateTimeStep(float(self.times[0]))
             blocks = self.reader.GetOutput().NewIterator()
             blocks.InitTraversal()
@@ -196,6 +199,8 @@ class Flow:
         finally:
             self.reader.DisableAllPatchArrays()
             self.reader.SetPatchArrayStatus("internalMesh", 1)
+            if geometry_only:
+                self.reader.SetCellArrayStatus("U", 1)
 
     def field(self, index):
         if index not in self.cache:
@@ -799,9 +804,8 @@ def run_parcels(a, flow, boundaries, seeds, releases, start, observer=None):
         print(f"injected={pending} active={len(live)}", *(f"{k}={v}" for k, v in counts.items()))
 
 
-def run(a, *, flow=None, patches=None, boundaries=None, observer=None):
-    seeds = None
-    if not a.patch:
+def run(a, *, flow=None, patches=None, boundaries=None, observer=None, seeds=None):
+    if not a.patch and seeds is None:
         with a.seeds.open() as f:
             seeds = np.array([[float(r[k]) for k in ("x", "y", "z")] for r in csv.DictReader(f)])
         if not len(seeds) or not np.isfinite(seeds).all():

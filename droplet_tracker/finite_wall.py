@@ -31,12 +31,13 @@ def contact_boundaries(patches, walls, outlets, args, model, **options):
                              f"流路の幅、格子形状、粒径を確認してください。({exc})") from exc
         if model != "redraw":
             contact = inset
-        inlet = inset[args.patch]
+        if args.patch:
+            inlet = inset[args.patch]
 
-        def sampler(mesh, count, rng):
-            return sample_inlet(mesh, inlet, count, rng, sample_surface)
+            def sampler(mesh, count, rng):
+                return sample_inlet(mesh, inlet, count, rng, sample_surface)
 
-        args.inlet_sampler = sampler
+            args.inlet_sampler = sampler
     boundary = SlidingWall if model in ("radius-slide", "point-slide") else Boundaries
     return boundary(contact, walls, outlets, **options)
 

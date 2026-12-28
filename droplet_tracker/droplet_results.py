@@ -6,6 +6,7 @@ import math
 import sqlite3
 import struct
 import zlib
+from contextlib import closing
 from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,6 +43,12 @@ def sampling_settings(config, groups):
     return plan if config["engine"] == "vtk" else (1, 0)
 
 
+def check_vector(v):
+    if (not isinstance(v, (list, tuple)) or len(v) != 3 or
+            not all(type(x) in (int, float) and math.isfinite(x) for x in v)):
+        raise ValueError("ベクトルは有限の3成分で指定してください。")
+
+
 def prepare(config, *, for_defaults=False):
     groups = injection_groups(config, for_defaults=for_defaults)
     sampling_settings(config, groups)
@@ -70,12 +77,16 @@ def prepare(config, *, for_defaults=False):
         raise ValueError("投入時間は追跡期間内にしてください。")
     if not isinstance(config["seed"], int) or config["seed"] < 0:
         raise ValueError("乱数シードには 0 以上の整数を指定してください。")
-    for v in [config["gravity"]] + ([] if config["velocity"] is None else [config["velocity"]]):
-        if len(v) != 3 or not all(math.isfinite(x) for x in v):
-            raise ValueError("ベクトルは有限の3成分で指定してください。")
+    check_vector(config["gravity"])
+    if "sources" not in config and config.get("velocity") is not None:
+        check_vector(config["velocity"])
     if not for_defaults:
         outlets = config["outlets"]
-        if not outlets or len(set(outlets)) != len(outlets) or config["inlet"] in outlets:
+        inlet = config.get("inlet")
+        if not inlet and ("sources" not in config or inlet_interaction == "rebound" or
+                          any(s["shape"] == "inlet" for s in config["sources"])):
+            raise ValueError("境界面からの投入や入口での反発には入口を指定してください。")
+        if not outlets or len(set(outlets)) != len(outlets) or inlet in outlets:
             raise ValueError("入口と異なる出口を1つ以上指定してください。")
     if groups and not any(g["count"] for g in groups):
         raise ValueError("全粒径で四捨五入後の液滴数が0個です。投入量を増やしてください。")
@@ -84,6 +95,31 @@ def prepare(config, *, for_defaults=False):
 
 def injection_groups(config, *, for_defaults=False):
     """Use the same mass and integer counts for the GUI preview and the tracker."""
+    if "sources" not in config:
+        return diameter_groups(config, for_defaults)
+    from .injection import validate_source
+    sources = config["sources"]
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("投入領域を1つ以上指定してください。")
+    groups = []
+    for index, source in enumerate(sources):
+        try:
+            validate_source(source)
+            if source.get("velocity") is not None:
+                check_vector(source["velocity"])
+            settings = dict(source, duration=config["duration"], rho=config["rho"])
+            sizes = diameter_groups(settings, for_defaults)
+            if sizes and not any(g["count"] for g in sizes):
+                raise ValueError("全粒径で四捨五入後の液滴数が0個です。投入量を増やしてください。")
+        except ValueError as exc:
+            raise ValueError(f"投入領域 {index+1}：{exc}") from exc
+        groups.extend(dict(g, source=index) for g in sizes)
+    if sum(g["count"] for g in groups) > 2**53-1:
+        raise ValueError("追跡数の合計が画面で正確に扱える整数の範囲を超えています。")
+    return groups
+
+
+def diameter_groups(config, for_defaults):
     mode = config["mode"]
     if mode not in ("count", "rate", "mass"):
         raise ValueError("投入方式を選択してください。")
@@ -106,7 +142,7 @@ def injection_groups(config, *, for_defaults=False):
     for row in rows:
         d = positive(row["diameter"], "粒径")
         n = row.get("count")
-        if not all_drops and (not isinstance(n, int) or n < 1):
+        if not all_drops and (type(n) is not int or n < 1):
             raise ValueError("各粒径の追跡数は正の整数で指定してください。")
         if for_defaults and rho is None:
             continue
@@ -250,19 +286,48 @@ class Recorder:
 
 def calculate(config, path, progress=lambda group, t: None):
     """Run in a worker process. Only this process needs NumPy, VTK and the case."""
-    from track_particles import Boundaries, CellPointFlow, Flow, run, wall_names
+    from track_particles import CellPointFlow, Flow
     marker = Path(config["case"]).resolve(strict=True)
     properties = gas_properties(marker)
     config = resolve_gas(config, properties)
     groups = prepare(config)
-    if config.get("track_all"):
+    if "sources" in config:
+        config.setdefault("inlet", None)
+        # Rows are stored in source order, including sizes that round to zero.
+        counts = iter(g["count"] for g in groups)
+        config["sources"] = [
+            dict(source, rows=[dict(r, count=next(counts)) for r in source["rows"]])
+            for source in config["sources"]]
+    elif config.get("track_all"):
         config["rows"] = [dict(r, count=g["count"]) for r, g in zip(config["rows"], groups)]
     workers, cache = sampling_settings(config, groups)
     flow = Flow(marker, cache, workers) if config["engine"] == "vtk" else CellPointFlow(marker)
-    flow.enable_gas_fields(properties)
+    with closing(flow):
+        flow.enable_gas_fields(properties)
+        return record_groups(config, path, progress, groups, flow, marker, workers, cache)
+
+
+def check_positions(config, groups, flow, patches, walls, model):
+    """Check all releases before tracking, keeping only one size in memory."""
+    from .injection import source_seeds
+    for index, group in enumerate(groups):
+        source = config["sources"][group["source"]]
+        if source["shape"] == "inlet" or not group["count"]:
+            continue
+        d = group["diameter_um"]
+        radius = 0. if model in ("point", "point-slide") else d*5e-7
+        _, outside, overlap = source_seeds(source, group["count"], config["seed"]+index,
+                                          flow, patches, walls, radius)
+        if outside.any() or overlap.any():
+            raise ValueError(f"投入領域 {group['source']+1}（粒径 {d:g} µm）に領域外 {outside.sum()} 個、"
+                             f"壁面と重なる点 {overlap.sum()} 個があります。投入条件を修正してください。")
+
+
+def record_groups(config, path, progress, groups, flow, marker, workers, cache):
+    from track_particles import Boundaries, run, wall_names
     patches = flow.boundary_surfaces()
     outlets = config["outlets"]
-    for name in [config["inlet"], *outlets]:
+    for name in ([config["inlet"]] if config["inlet"] else []) + outlets:
         if name not in patches or not patches[name].GetNumberOfPolys():
             raise ValueError(f"有効な境界面がありません ({name})。候補 {', '.join(patches)}")
     walls = wall_names(marker) - {config["inlet"], *outlets}
@@ -277,6 +342,8 @@ def calculate(config, path, progress=lambda group, t: None):
                    tangential_damping=config.get("tangential_damping", 0.),
                    rebound_inlet=config["inlet"] if inlet_interaction == "rebound" else None)
     model = config.get("contact_model", "radius-slide") if config["engine"] == "vtk" and walls else "point"
+    if "sources" in config:
+        check_positions(config, groups, flow, patches, walls, model)
     # Original geometry is for display only. Build a locator just for the
     # collision surface used by the current diameter (or one shared point model).
     bounds = [p.GetBounds() for p in patches.values() if p.GetNumberOfPolys()]
@@ -289,9 +356,8 @@ def calculate(config, path, progress=lambda group, t: None):
     summary = dict(config, groups=groups, times=times, stride=stride, walls=sorted(walls), contact_model=model,
                    workers_used=workers, cache_used=cache,
                    flow_times=flow.times.tolist(), steady=getattr(flow, "steady", False),
-                   patches=list(patches), case=str(marker), bounds=bounds, version=2)
-    db = sqlite3.connect(path)
-    try:
+                   patches=list(patches), case=str(marker), bounds=bounds, version=3 if "sources" in config else 2)
+    with closing(sqlite3.connect(path)) as db:
         db.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value BLOB)")
         db.execute("CREATE TABLE points (g INTEGER, frame INTEGER, data BLOB, PRIMARY KEY(g,frame))")
         def metadata(key, data):
@@ -301,38 +367,42 @@ def calculate(config, path, progress=lambda group, t: None):
         for index, group in enumerate(groups):
             progress(index, start)
             recorder = Recorder(db, summary, index, progress)
+            source = config["sources"][group["source"]] if "source" in group else config
+            inlet = config["inlet"] if source.get("shape", "inlet") == "inlet" else None
             args = SimpleNamespace(
-                case=marker, patch=config["inlet"], outlet=outlets, wall=[], wall_interaction=config["wall"],
+                case=marker, patch=inlet, outlet=outlets, wall=[], wall_interaction=config["wall"],
                 start=start, end=end, dt=dt, injection_duration=config["duration"], seed=config["seed"]+index,
                 count=group["count"], diameter=group["diameter_um"]*1e-6, liquid_density=config["rho"],
                 gas_density=config["gas"], gas_viscosity=config["mu"], gas_nu=config["nu"],
                 gravity=config["gravity"],
-                initial_velocity=config["velocity"], tau=0., parcel_tracking=config["engine"] == "parcel",
+                initial_velocity=source.get("velocity"), tau=0., parcel_tracking=config["engine"] == "parcel",
                 output=None, flow_csv=None, track_interval=None)
             if group["count"]:
                 contact = boundaries
                 if model != "point":
                     from .finite_wall import contact_boundaries
                     contact = contact_boundaries(patches, walls, set(outlets), args, model, **options)
-                run(args, flow=flow, patches=patches, boundaries=contact, observer=recorder)
+                seeds = None
+                if not inlet:
+                    from .injection import sample_source
+                    seeds = sample_source(source, args.count, args.seed)
+                run(args, flow=flow, patches=patches, boundaries=contact, observer=recorder, seeds=seeds)
             recorder.finish()
             progress(index, end)
         metadata("summary", summary)
         db.commit()
         return summary
-    finally:
-        flow.close()
-        db.close()
 
 
 def particle_csv(db, summary):
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
     writer.writerow(["diameter_um", "id", "injection_s", "last_s", "status", "patch",
-                     "drops_per_particle", "kg_per_particle"])
+                     "drops_per_particle", "kg_per_particle"] + (["source"] if "sources" in summary else []))
     labels = ["", "active", "deposited", "boundary", "outside", *(["escaped"]*len(summary["outlets"])),
               "inlet_escape"]
     for i, group in enumerate(summary["groups"]):
+        source = [group["source"]] if "sources" in summary else []
         row = db.execute("SELECT data FROM points WHERE g=? AND frame=?", (i, PARTICLES)).fetchone()
         particles = struct.iter_unpack("<ddii", zlib.decompress(row[0]))
         for pid, (birth, end, fate, patch) in enumerate(particles):
@@ -340,7 +410,7 @@ def particle_csv(db, summary):
             if name.startswith(("=", "+", "-", "@")):
                 name = "'"+name
             writer.writerow([group["diameter_um"], pid, birth, end, labels[fate],
-                             name, group["weight"], group["mass_kg"]])
+                             name, group["weight"], group["mass_kg"]] + source)
     return stream.getvalue().encode("utf-8-sig")
 
 
