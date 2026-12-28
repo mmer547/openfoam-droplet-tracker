@@ -1,0 +1,42 @@
+.source-bar{background:var(--bg);padding:12px;border:1px solid var(--line);border-radius:8px;font-size:var(--small)}
+.source-row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.source-row select{flex:1 1 11rem}
+#editSource{border-color:var(--accent);color:var(--accent)}
+#deleteSource{color:var(--danger);border:none;background:none;padding:2px 4px;min-height:28px}
+#sourceInfo{flex:1 1 10rem}
+#sourceHelp{margin-top:4px}
+#sourceDialog{padding:0;width:min(1340px,97vw);max-width:none;max-height:96dvh;border:1px solid var(--edge);border-radius:10px;background:var(--panel);color:var(--ink)}
+#sourceDialog::backdrop{background:#0009}
+#sourceForm{display:flex;flex-direction:column;max-height:calc(96dvh - 2px)}
+.source-head,.source-actions{padding:12px 20px;background:var(--panel);z-index:1}
+.source-head{border-bottom:1px solid var(--line)}
+.source-head h2{margin:0}
+.source-actions{border-top:1px solid var(--line)}
+.source-actions>div{display:flex;gap:8px;margin-left:auto}
+#applySource:enabled{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+#applySource:enabled:hover{background:var(--hover)}
+.source-layout{display:grid;grid-template-columns:minmax(0,1fr) 22rem;overflow:auto;min-height:10rem}
+#placement,.source-fields{padding:16px 20px;min-width:0}
+.source-fields{border-left:1px solid var(--line);font-size:var(--small)}
+.source-fields label,.source-fields fieldset{display:grid;min-width:0;font-weight:600;gap:4px;margin:0 0 10px;padding:0;border:none}
+.source-fields legend{padding:0;margin-bottom:4px}
+.source-fields :is(input,select){width:100%;font-weight:400}
+.source-fields .xyz{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.source-fields .xyz label{font-weight:400;margin:0;color:var(--sub)}
+.source-fields .xyz input{color:var(--ink);padding-inline:5px}
+.source-fields .xyz input::-webkit-inner-spin-button{appearance:none}
+.source-fields .pick-target{display:flex;align-items:center;gap:6px;cursor:pointer}
+.source-fields .pick-target input{width:auto}
+.source-fields .pick-target:has(:checked){color:var(--accent)}
+#pickHelp,#shapeHint{margin:8px 0}
+#sourceCheck:not(:empty){padding:8px 20px;background:var(--bg);font-size:var(--small);white-space:pre-line;max-height:min(8rem,20dvh);overflow:auto;flex:none}
+#sourceCheck[data-state=error]{color:var(--danger)}
+#sourceCheck[data-state=ok]{color:var(--success)}
+.time #group{max-width:min(17rem,58vw)}
+.da-bars.multiple .da-bar{grid-template-columns:9rem minmax(0,1fr)}
+.da-bars.multiple+.da-scale{margin-left:9.5rem}
+@media(max-width:56rem){
+ .source-layout{grid-template-columns:minmax(0,1fr)}
+ .source-fields{border:0;border-top:1px solid var(--line)}
+ #placement,.source-fields,.source-head,.source-actions{padding:12px}
+}

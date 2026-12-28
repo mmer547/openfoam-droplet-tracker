@@ -5,8 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>液滴追跡 | Droplet Tracker</title>
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="sources.css">
+<link rel="stylesheet" href="placement.css">
 <script defer src="analysis.js"></script>
 <script defer src="viewer.js"></script>
+<script defer src="placement.js"></script>
+<script defer src="sources.js"></script>
 <script defer src="app.js"></script>
 </head>
 <body>
@@ -40,7 +44,7 @@
               <button type="button" id="choose">参照…</button>
             </div>
             <button type="button" id="inspect">境界・物性を取得</button>
-            <label>投入する入口<select id="inlet" required><option value="">境界・物性を取得してください</option></select></label>
+            <label>気体の入口<select id="inlet" required><option value="">境界・物性を取得してください</option></select></label>
             <div class="label">出口（複数選択可）</div>
             <div id="outlets" class="checklist" role="group" aria-label="流出先の出口"><span>境界の取得後に選択できます</span></div>
             <details open><summary>反発と付着</summary>
@@ -63,7 +67,16 @@
           </div>
           <div class="injection">
             <h2>液体の投入</h2>
-            <label class="density">液体密度 [kg/m³]<input id="rho" type="number" step="any" min="0" required placeholder="使用する液体の密度"></label>
+            <div class="source-bar">
+              <div class="between"><strong>投入領域</strong><button id="addSource" type="button">＋ 領域を追加</button></div>
+              <div class="source-row">
+                <select id="source" aria-label="編集する投入領域"></select>
+                <button id="editSource" type="button">形状・位置を指定</button>
+              </div>
+              <div class="between"><span id="sourceInfo" class="muted"></span><button type="button" id="deleteSource" hidden>領域を削除</button></div>
+              <div class="muted" id="sourceHelp"></div>
+            </div>
+            <label class="density">液体密度 [kg/m³]（全領域共通）<input id="rho" type="number" step="any" min="0" required placeholder="使用する液体の密度"></label>
             <div class="label" id="modeLabel">投入量の指定方法</div>
             <div class="modes" role="group" aria-labelledby="modeLabel">
               <label><input type="radio" name="mode" value="count" checked>実液滴数</label>
@@ -88,13 +101,12 @@
               <div class="between totals"><span id="nTotal"></span><strong id="mTotal"></strong></div>
               <p class="muted" id="rounding" role="status" hidden></p>
             </div>
-            <p class="muted">各粒径で同じ入口と投入期間を使用します。投入位置は入口の面積に比例して選びます。</p>
-            <details open><summary>ガス物性・初期条件</summary>
+            <label>この領域の初速度 X Y Z [m/s]<input id="velocity" placeholder="空欄で投入点の気流速度"></label>
+            <details open><summary>ガス物性・重力（全領域共通）</summary>
               <label id="gasInput">ガス密度 [kg/m³]（手入力）<input id="gas" type="number" step="any" min="0" required value="1.204"></label>
               <label id="muInput">ガスの粘性係数 [Pa·s]（手入力）<input id="mu" type="number" step="any" min="0" required value="1.81e-5"></label>
               <div id="gasInfo" class="muted" aria-live="polite"></div>
               <label>重力加速度 X Y Z [m/s²]<input id="gravity" required value="0 0 -9.81"></label>
-              <label>初速度 X Y Z [m/s]<input id="velocity" placeholder="空欄で投入点の気流速度"></label>
             </details>
           </div>
           <div class="timing">
@@ -129,7 +141,7 @@
                 <button type="button" id="loadDefaults" disabled>保存した条件に戻す</button>
                 <button type="button" id="clearDefaults" disabled>保存を解除して初期設定に戻す</button>
                 <span class="muted" id="defaultsStatus" role="status"></span>
-                <span class="muted">ケースと入出口名を除く条件を次回起動時に適用します。</span>
+                <span class="muted">選択中の領域の投入量・粒径・初速度と共通条件を保存します。ケース・境界・領域の形状と位置は除きます。</span>
               </div>
             </details>
             <p class="muted">条件と結果の保存先<br><span id="folder"></span></p>
@@ -144,7 +156,7 @@
       <div id="stale" role="status" hidden>⚠ 変更前の結果です。「保存時の計算条件」で元の値を確認できます。変更を反映するには追跡計算を開始してください。</div>
       <div class="result-title"><strong id="title"></strong> <span class="muted" id="condition"></span></div>
       <div class="time">
-        <label>粒径 <select id="group"></select></label>
+        <label><span id="groupLabel">粒径</span> <select id="group"></select></label>
         <button id="play" type="button" disabled>▶ 再生</button>
         <button id="prev" aria-label="前の保存時刻">‹</button>
         <input type="range" id="time" aria-label="保存時刻" min="0" step="1">
@@ -162,5 +174,30 @@
   </section>
   <details id="logPanel" hidden><summary>計算ログ</summary><pre id="log" tabindex="0"></pre></details>
 </main>
+<dialog id="sourceDialog" aria-labelledby="sourceTitle">
+  <form id="sourceForm">
+    <div class="between source-head">
+      <h2 id="sourceTitle">投入位置の設定</h2>
+      <span class="muted" id="shapeStatus" role="status"></span>
+    </div>
+    <div class="source-layout">
+      <div id="placement"></div>
+      <div class="source-fields">
+        <label>領域名<input id="sourceName" maxlength="32" required></label>
+        <label>投入形状<select id="shape"></select></label>
+        <p id="pickHelp" class="muted"></p>
+        <div id="coordinates"></div>
+        <button type="button" id="jumpSource">指定位置の断面に移動</button>
+        <div id="shapeHint" class="muted"></div>
+      </div>
+    </div>
+    <div class="source-check" role="status" id="sourceCheck"></div>
+    <div class="between source-actions">
+      <button type="button" id="checkSources">全領域の投入点をプレビュー</button>
+      <div><button type="button" id="cancelSource">キャンセル</button>
+        <button type="submit" id="applySource">位置を確定</button></div>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

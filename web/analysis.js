@@ -19,11 +19,13 @@
         if (summary.version >= 2) names.push("inlet_escape");
         const header = ["time_s", "diameter_um", "drops_per_particle", "kg_per_particle",
                         ...names.flatMap(name => ["tracked", "drops", "kg"].map(u => name + "_" + u))];
+        if (summary.sources) header.push("source");
         const lines = ["\uFEFF" + header.map(s => '"' + s.replaceAll('"', '""') + '"').join(",") + "\r\n"];
         summary.times.forEach((time, i) => {
             for (const g of summary.groups) {
                 const row = [time, g.diameter_um, g.weight, g.mass_kg];
                 for (const n of g.inventory[i]) row.push(n, n * g.weight, n * g.mass_kg);
+                if (summary.sources) row.push(g.source);
                 lines.push(row.map(Number).join(",") + "\r\n");
             }
         });
@@ -73,7 +75,7 @@
         const percent = () => unit.endsWith("%");
         const scale = g => unit.startsWith("count") ? g.weight : g.mass_kg * (unit === "mg" ? 1e6 : 1e3);
         const normalize = values => percent() ? values.map(n => values[0] ? 100 * n / values[0] : NaN) : values;
-        const selected = () => group < 0 ? "全粒径" : summary.groups[group].diameter_um + " µm";
+        const selected = () => group < 0 ? (summary.sources?"全領域・全粒径":"全粒径") : groupLabel(summary,summary.groups[group]);
         const key = i => `<span class="da-key" style="--c:${color(i)}"></span>${names[i]}`;
         const dash = j => ["none", "7 3", "2 3", "9 3 2 3"][order.indexOf(j) % 4];
         const total = (groups, index) => {
@@ -192,7 +194,8 @@
                 `<div style="--c:${color(index)}">${label} [${symbol}]<strong>${format(value)}</strong></div>`).join("");
             const tracked = groups.reduce((s, g, i) => s + (group < 0 || group === i ? g.inventory[frame][0] : 0), 0);
             $(".da-note").textContent = `${selected()}　${time}　投入済みの追跡粒子 ${format(tracked)} 個。` +
-                (summary.track_all ? " 質量から粒径別の滴数を四捨五入し、1滴ずつ追跡しています。" :
+                (summary.sources ? " 領域・粒径ごとの換算係数で液滴数と質量を集計します。" :
+                    summary.track_all ? " 質量から粒径別の滴数を四捨五入し、1滴ずつ追跡しています。" :
                     summary.mode !== "count" ? " 個数は代表粒子の重みから換算した液滴数です。" : "") +
                 (percent() ? " 各時刻の累積投入量に対する割合です。投入前は「—」で示します。" : "") +
                 (summary.version >= 2 ? " 入口からの流出は全出口の累積流出に含めません。" :
@@ -204,19 +207,20 @@
             const button = (i, text) => `<button data-group="${i}" aria-pressed="${i===group}">${text}</button>`;
             const rows = groups.map(g => total([g], frame));
             const bars = $(".da-bars"), scrollTop = bars.scrollTop;
+            bars.classList.toggle("multiple",!!summary.sources);
             bars.innerHTML = rows.map((values, i) => {
                 const segments = order.filter(j => values[j] > 0).map(j =>
                     `<span style="--c:${color(j)};width:${100*values[j]/barMax}%" title="${names[j]}　${format(values[j])} ${symbol}"></span>`);
-                return `<div class="da-bar">${button(i, escape(groups[i].diameter_um)+" µm")}
+                return `<div class="da-bar">${button(i, escape(groupLabel(summary,groups[i])))}
                      <div class="da-track">${segments.join("")}</div></div>`;
             }).join("");
             bars.scrollTop = scrollTop;
             $(".da-scale").innerHTML = [0, barMax/2, barMax].map(n => `<span>${format(n)}</span>`).join("");
             const columns = [0, ...order];
             const tableRow = (values, i) => `<tr data-group="${i}" class="${i===group?"da-picked":""}">
-                <th scope="row">${button(i, i < 0 ? "全粒径" : escape(groups[i].diameter_um))}</th>
+                <th scope="row">${button(i, i < 0 ? "合計" : escape(summary.sources ? groupLabel(summary,groups[i]) : groups[i].diameter_um))}</th>
                 ${columns.map(j => `<td title="${Number.isFinite(values[j]) ? values[j] : "—"}">${format(values[j])}</td>`).join("")}</tr>`;
-            $("table").innerHTML = `<thead><tr><th scope="col">粒径 [µm]</th>
+            $("table").innerHTML = `<thead><tr><th scope="col">${summary.sources?"領域・粒径":"粒径 [µm]"}</th>
                 ${columns.map(j => `<th scope="col">${j ? key(j) : labels[0]}</th>`).join("")}</tr></thead>
                 <tbody>${rows.map(tableRow).join("")}</tbody><tfoot>${tableRow(total(groups,frame),-1)}</tfoot>`;
             if (source && activeGroup) source.querySelector(`button[data-group="${activeGroup}"]`)?.focus({preventScroll:true});

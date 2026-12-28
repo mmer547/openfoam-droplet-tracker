@@ -268,7 +268,7 @@ function edited() {
     $("defaultsStatus").textContent="";
     preview();
 }
-$("setupForm").oninput=edited;
+$("setupForm").oninput=e=>{if(e.target.id!=="source") edited();};
 $("add").onclick=()=>{const r=addRow(); edited(); r.querySelector("input").focus();};
 $("equalMass").onclick=()=>{
     const list=$("rows").rows;
@@ -276,6 +276,8 @@ $("equalMass").onclick=()=>{
     edited();
 };
 function syncOutlets() {
+    sources.updateBoundary();
+    previewWall();
     for (const el of $("outlets").querySelectorAll("input")) {
         el.disabled=el.value===$("inlet").value;
         if(el.disabled) el.checked=false;
@@ -315,7 +317,7 @@ async function inspect(saved) {
     if (summary) $("stale").hidden=!!saved;
     gasProperties=info.gas_properties;
     previewGas();
-    const inlet = saved?.inlet || info.patches.find(([p])=>/^inlet/i.test(p))?.[0];
+    const inlet = saved ? saved.inlet : info.patches.find(([p])=>/^inlet/i.test(p))?.[0];
     $("inlet").replaceChildren(new Option("入口を選択",""));
     $("outlets").replaceChildren();
     for (const [name,kind] of info.patches) {
@@ -355,13 +357,14 @@ function settings() {
 }
 function inputs() {
     const c=settings();
+    sources.collect(c);
     if ($("gas").disabled) c.gas=null;
     if ($("mu").disabled) c.mu=null;
     if ($("restitution").disabled) {
         delete c.restitution;
         delete c.tangential_damping;
     }
-    return {...c,case:checkedCase,inlet:$("inlet").value,
+    return {...c,case:checkedCase,inlet:$("inlet").value||null,
         outlets:[...$("outlets").querySelectorAll(":checked")].map(el=>el.value)};
 }
 $("setupForm").onsubmit=async e=>{
@@ -369,11 +372,15 @@ $("setupForm").onsubmit=async e=>{
     error("");
     try {
         const c=inputs();
-        if (!checkedCase || !c.inlet || !c.outlets.length) throw Error("境界・物性を取得し、投入入口と流出先を選択してください。");
-        if (c.track_all && !dropCount) throw Error("粒径別の液滴数と投入質量を確認してください。");
-        if (c.track_all && dropCount>=100000 &&
-            !confirm(integer(dropCount)+" 個すべてを追跡します。メモリや保存容量が不足する場合があります。計算を開始しますか？")) return;
+        if (!checkedCase || !c.outlets.length) throw Error("境界・物性を取得し、流出先を選択してください。");
         $("inputs").disabled=true;
+        const count=c.sources ? (await api("drop-counts",c)).reduce((n,g)=>n+g.count,0) : c.track_all ? dropCount : null;
+        if (count===0) throw Error("粒径別の液滴数と投入質量を確認してください。");
+        if (count>=100000 &&
+            !confirm(integer(count)+" 個を追跡します。メモリや保存容量が不足する場合があります。計算を開始しますか？")) {
+            $("inputs").disabled=false;
+            return;
+        }
         await report(await api("start",c));
     } catch(exc) { $("inputs").disabled=false; error(exc.message); }
 };
@@ -425,7 +432,9 @@ async function openResult(name) {
     $("stale").hidden=true;
     $("history").value=name;
     $("history").title=name;
-    $("group").replaceChildren(new Option("全粒径","-1"),...s.groups.map((g,i)=>new Option(g.diameter_um+" µm",i)));
+    $("groupLabel").textContent=s.sources?"領域・粒径":"粒径";
+    $("group").replaceChildren(new Option(s.sources?"全領域・全粒径":"全粒径","-1"),
+        ...s.groups.map((g,i)=>new Option(groupLabel(s,g),i)));
     $("time").max=s.times.length-1;
     $("time").value=s.times.length-1;
     $("play").disabled=s.times.length<2;
@@ -439,24 +448,34 @@ async function openResult(name) {
         ? "半径を考慮" : "点粒子";
     const inlet=s.inlet_interaction==="rebound" ? "反発" : "流出";
     const coeffs=wall==="反発" || inlet==="反発" ? "　e = "+(s.restitution??1)+"、μ = "+(s.tangential_damping??0) : "";
-    const conditions=[unit[s.mode]+(s.track_all?"（全滴追跡）":""),"液体密度 "+s.rho+" kg/m³",
-        "壁 "+wall+"（"+contact+"）","入口 "+inlet,coeffs.trim(),field];
+    const conditions=[s.sources?s.sources.length+" 領域":unit[s.mode]+(s.track_all?"（全滴追跡）":""),"液体密度 "+s.rho+" kg/m³",
+        "壁 "+wall+"（"+contact+"）","入口 "+(s.inlet?inlet:"指定なし"),coeffs.trim(),field];
     $("condition").replaceChildren(...conditions.filter(Boolean).map(text=>{
         const part=document.createElement("span");
         part.textContent=text;
         return part;
     }));
+    const sourceParams=(s.sources||[s]).map((src,i)=>{
+        const amount=unit[src.mode]+(src.mode==="count"?"":" "+src.amount+(src.mode==="mass"?" g":" g/s"));
+        const velocity=src.velocity?src.velocity.join(" ")+" m/s":"投入点の気流速度";
+        const label=s.sources?sourceLabel(src,i)+"　"+shapeDescription(src)+"　":"";
+        return label+amount+(src.track_all?"（全滴追跡）":"")+"　初速 "+velocity;
+    });
     $("params").textContent=[
         name+"　"+s.case,
-        "入口 "+s.inlet+"（"+inlet+"）　出口 "+s.outlets.join(", ")+"　壁 "+s.walls.join(", ")+"（"+wall+"）"+coeffs,
+        "入口 "+(s.inlet?s.inlet+"（"+inlet+"）":"指定なし")+"　出口 "+s.outlets.join(", ")+"　壁 "+s.walls.join(", ")+"（"+wall+"）"+coeffs,
         "追跡 "+s.engine+" / sphereDrag　壁面判定 "+contact+samplingText(s),
         gasText(s.gas_properties || {}, s.gas, s.mu),
-        "初速 "+(s.velocity?s.velocity.join(" ")+" m/s":"投入点の気流速度")+"　重力 "+s.gravity.join(" ")+" m/s²",
+        "重力 "+s.gravity.join(" ")+" m/s²",
         "追跡 "+s.start+" ～ "+s.end+" s　刻み "+s.dt+" s　保存 "+s.stride+" ステップごと　シード "+s.seed+" から順番",
-        "投入時間 "+s.duration+" s　"+unit[s.mode]+(s.mode==="count"?"":" "+s.amount+(s.mode==="mass"?" g":" g/s")),
-        ...(s.track_all ? ["全滴追跡　丸め後の総質量 "+fmt(s.groups.reduce((a,g)=>a+g.mass_kg*g.count,0)*1e6)+" mg"] : []),
-        ...s.groups.map((g,i)=>g.diameter_um+" µm　追跡 "+integer(g.count)+" 個　"+fmt(g.weight)+" 滴/個　"+
-                         fmt(g.mass_kg*g.count*1e6)+" mg"+(s.mode==="count"?"":"　指定質量比 "+s.rows[i].percent+" %"))
+        "投入時間 "+s.duration+" s　投入総質量 "+fmt(s.groups.reduce((a,g)=>a+g.mass_kg*g.count,0)*1e6)+" mg",
+        ...sourceParams,
+        ...s.groups.map(g=>{
+            const src=s.sources?.[g.source]||s;
+            const ratio=src.rows.find(r=>r.diameter===g.diameter_um)?.percent;
+            return groupLabel(s,g)+"　追跡 "+integer(g.count)+" 個　"+fmt(g.weight)+" 滴/個　"+
+                fmt(g.mass_kg*g.count*1e6)+" mg"+(src.mode==="count"?"":"　指定質量比 "+ratio+" %");
+        })
     ].join("\n");
     await show(tab==="viewer"?"viewer":"analysis");
 }
@@ -471,8 +490,16 @@ $("particles").onclick=handle(async()=>{
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),30000);
 });
+function applyRates(s) {
+    $("amount").value=s.amount??"";
+    $("setupForm").elements.mode.value=s.mode;
+    $("trackAll").checked=!!s.track_all;
+    $("velocity").value=s.velocity?.join(" ")||"";
+    $("rows").replaceChildren();
+    s.rows.forEach(r=>addRow(r.diameter??"",s.track_all ? 1000 : r.count??"",r.percent??""));
+}
 function applySettings(s) {
-    for(const k of [...numeric,"engine","wall","amount"]) {
+    for(const k of [...numeric,"engine","wall"]) {
         if(k==="gas" && s.gas_properties?.rho) continue;
         if(k==="mu" && (s.gas_properties?.nu || s.gas_properties?.mu)) continue;
         $(k).value=s[k]??"";
@@ -482,11 +509,9 @@ function applySettings(s) {
     $("cellCache").value=s.cell_cache_size||"";
     $("damping").value=s.tangential_damping??0;
     $("inletInteraction").value=s.inlet_interaction??"escape";
-    $("setupForm").elements.mode.value=s.mode;
-    $("trackAll").checked=!!s.track_all;
-    $("gravity").value=s.gravity.join(" "); $("velocity").value=s.velocity?.join(" ")||"";
-    $("rows").replaceChildren();
-    s.rows.forEach(r=>addRow(r.diameter,s.track_all ? 1000 : r.count,r.percent??""));
+    $("gravity").value=s.gravity.join(" ");
+    applyRates(s.sources?.[0]||s);
+    if (checkedCase) sources.updateBoundary();
     if (summary) $("stale").hidden=false;
     preview();
 }
@@ -496,7 +521,7 @@ $("reuse").onclick=handle(async()=>{
     $("reuse").closest("details").open=false;
     $("case").value=s.case;
     $("defaultsStatus").textContent="";
-    resetCase(); applySettings(s); await show("setup"); await inspect(s);
+    resetCase(); sources.restore(s); applySettings(s); await show("setup"); await inspect(s);
 });
 async function defaults(action) {
     const save=action==="save", clear=action==="clear";
@@ -608,6 +633,7 @@ $("next").onclick=handle(()=>{pause();$("time").stepUp();return render();});
 window.addEventListener("resize",()=>{if(tab==="viewer" && geometry) viewer.resize();});
 addRow(20,1000,50);
 addRow(100,1000,50);
+const sources=createSources();
 preview();
 const initialSettings=settings();
 handle(async()=>{

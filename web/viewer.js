@@ -223,7 +223,7 @@ window.createViewer = function createViewer(container, loadTrails) {
         ui.legend.replaceChildren();
         if (mode === "diameter") {
             if (low > 0 && high > low) ui.legend.append("粒径（対数配色）");
-            for (const diameter of [...diameters].sort((a,b) => a-b)) {
+            for (const diameter of [...new Set(diameters)].sort((a,b) => a-b)) {
                 const label = document.createElement("span");
                 label.className = "dv-key";
                 const swatch = document.createElement("i");
@@ -416,7 +416,7 @@ window.createViewer = function createViewer(container, loadTrails) {
                 m.lower.map((v,i) => `${"XYZ"[i]}　${format(v)} ～ ${format(m.upper[i])} m`).join("\n");
         } else {
             const g = summary.groups[m.index];
-            tip.textContent = `${g.diameter_um} µm　ID ${points[m.j+5]}　${m.wall ? "壁面付着" : "浮遊"}\n` +
+            tip.textContent = `${groupLabel(summary,g)}　ID ${points[m.j+5]}　${m.wall ? "壁面付着" : "浮遊"}\n` +
                 `投入 ${format(points[m.j+3])} s　滞留 ${format(m.age)} s\n` +
                 `液滴換算 ${format(g.weight)} 個　質量 ${format(g.mass_kg*1e6)} mg\n` +
                 `(x, y, z) = (${m.v.map(format).join(", ")}) m`;
