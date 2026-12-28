@@ -6,6 +6,7 @@ import math
 import sqlite3
 import struct
 import zlib
+from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -343,6 +344,35 @@ def particle_csv(db, summary):
     return stream.getvalue().encode("utf-8-sig")
 
 
+def trajectory_data(db, summary, group):
+    """Return an ID stride, then (x,y,z,group,id,frame) for each saved vertex."""
+    groups = [(i, g["inventory"]) for i, g in enumerate(summary["groups"]) if group in (-1, i)]
+    # Keep a stable subset of IDs for large results, never decimate along a path.
+    count = sum(sum(row[1] for row in inv) + inv[-1][2] for _, inv in groups)
+    stride = max(1, math.ceil(count / 200_000))
+    data = bytearray(struct.pack("<d", stride))
+    vertex = struct.Struct("<6d")
+    for i, inventory in groups:
+        for frame in chain(range(len(inventory)), (DEPOSITS,)):
+            n = inventory[-1][2] if frame == DEPOSITS else inventory[frame][1]
+            if not n:
+                continue
+            row = db.execute("SELECT data FROM points WHERE g=? AND frame=?", (i, frame)).fetchone()
+            raw = zlib.decompress(row[0]) if row else b""
+            if len(raw) != n*56:
+                raise ValueError("軌跡の位置データが不足しています。")
+            # Deposits are stored once, in the same order as the cumulative inventory.
+            at = 0 if frame == DEPOSITS else frame
+            for k, (x, y, z, _, index, pid, _) in enumerate(struct.iter_unpack("<7d", raw)):
+                if stride > 1 and int(pid) % stride:
+                    continue
+                if frame == DEPOSITS:
+                    while inventory[at][2] <= k:
+                        at += 1
+                data.extend(vertex.pack(x, y, z, index, pid, at))
+    return bytes(data)
+
+
 def read_result(path, key, frame=0, group=-1):
     """Read selected data without importing the tracking engine or opening OpenFOAM."""
     db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)
@@ -356,6 +386,8 @@ def read_result(path, key, frame=0, group=-1):
             return particle_csv(db, summary)
         if not 0 <= frame < len(summary["times"]) or not -1 <= group < len(summary["groups"]):
             raise ValueError("指定された時刻または粒径がありません。")
+        if key == "trails":
+            return trajectory_data(db, summary, group)
         chunks = []
         for i, g in enumerate(summary["groups"]):
             if group not in (-1, i):

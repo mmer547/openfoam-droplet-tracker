@@ -239,7 +239,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("リクエストサイズが不正です。")
             data = json.loads(self.rfile.read(size))
             result = self.api(data)
-            mime = {"/points": "application/octet-stream", "/particles": "text/csv; charset=utf-8"}
+            mime = {"/points": "application/octet-stream", "/trails": "application/octet-stream",
+                    "/particles": "text/csv; charset=utf-8"}
             self.send_data(result, mime.get(self.path, "application/json; charset=utf-8"))
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             pass
@@ -268,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
                 if jobs.status["state"] in ("running", "stopping", "saving"):
                     jobs.status["elapsed"] = time.monotonic()-jobs.started
                 return jobs.status.copy()
-        if self.path in ("/summary", "/geometry", "/points", "/particles"):
+        if self.path in ("/summary", "/geometry", "/points", "/trails", "/particles"):
             name = data["name"]
             if not re.fullmatch(r"[\w .()-]+\.drops", name) or Path(name).name != name:
                 raise ValueError("結果名が不正です。")

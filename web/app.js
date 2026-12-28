@@ -7,7 +7,8 @@ const unit = {count:"実液滴数", rate:"質量流量", mass:"総質量"};
 const mode = () => $("setupForm").elements.mode.value;
 const trackAll = () => mode()!=="count" && $("trackAll").checked;
 const integer = n => Number.isSafeInteger(n) ? n.toLocaleString("ja-JP") : "—";
-const analysis = createAnalysis($("analysis")), viewer = createViewer($("viewer"));
+const analysis = createAnalysis($("analysis"));
+const viewer = createViewer($("viewer"),group=>api("trails",{name:current,group}));
 let tab = "setup", current = "", summary, geometry, renderId = 0, checkedCase = "", pollTimer;
 let gasProperties = {};
 const numeric = ["rho","gas","mu","start","end","dt","duration","interval","seed"];
@@ -16,7 +17,7 @@ async function api(action, body = {}) {
                                         body:JSON.stringify(body)});
     if (!res.ok) throw Error((await res.json()).error);
     if (action === "particles") return res.blob();
-    return action === "points" ? new Float64Array(await res.arrayBuffer()) : res.json();
+    return action === "points" || action === "trails" ? new Float64Array(await res.arrayBuffer()) : res.json();
 }
 function error(message) {
     $("error").textContent = message;

@@ -425,6 +425,34 @@ class DropletResultsTests(unittest.TestCase):
         large = injection_groups(dict(updated, amount=1., rows=[dict(diameter=20, percent=100)]))
         self.assertEqual(large[0]["count"], 238732415)
 
+    def test_trails_match_saved_frames_and_stop_at_exit_offline(self):
+        result = self.folder/"paths.drops"
+        s = calculate(dict(self.config, end=2.), result)
+        (self.folder/"case").rename(self.folder/"offline")
+        self.assertEqual(len(points(result, len(s["times"])-1)), 0)
+        frames = [points(result, i) for i in range(len(s["times"]))]
+        for group in (-1, 0, 1):
+            raw = np.frombuffer(read_result(result, "trails", group=group), dtype="<f8")
+            self.assertEqual(raw[0], 1)
+            vertices = raw[1:].reshape(-1, 6)
+            for i, data in enumerate(frames):
+                if group >= 0:
+                    data = data[data[:, 4] == group]
+                np.testing.assert_array_equal(vertices[vertices[:, 5] == i, :5], data[:, [0, 1, 2, 4, 5]])
+        with self.assertRaises(ValueError):
+            read_result(result, "trails", group=2)
+
+    def test_trails_include_each_deposit_once_at_first_visible_frame(self):
+        result = self.folder/"deposits.drops"
+        s = calculate(dict(self.config, rows=[dict(diameter=2000, count=24)], duration=0.,
+                           interval=.05, velocity=[1., 0., -10.]), result)
+        vertices = np.frombuffer(read_result(result, "trails"), dtype="<f8")[1:].reshape(-1, 6)
+        for p in points(result, len(s["times"])-1):
+            path = vertices[vertices[:, 4] == p[5]]
+            stop = np.searchsorted(s["times"], p[6])
+            np.testing.assert_array_equal(path[:, 5], np.arange(stop+1))
+            np.testing.assert_array_equal(path[-1, :3], p[:3])
+
     def test_exported_flow_recorders(self):
         # Existing two-box export has length 2 m and U = (4,0,0) m/s.
         data = two_boxes(self.folder)

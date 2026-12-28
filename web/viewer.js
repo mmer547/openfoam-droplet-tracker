@@ -1,5 +1,5 @@
-// Orthographic view of the saved boundary and one frame. No OpenFOAM data needed.
-window.createViewer = function createViewer(container) {
+// Orthographic view of the saved boundary, particle positions and optional paths.
+window.createViewer = function createViewer(container, loadTrails) {
     const root = document.createElement("div");
     root.className = "drop-view";
     root.innerHTML = `
@@ -47,6 +47,11 @@ window.createViewer = function createViewer(container) {
           <option value="1">Y 一定</option><option value="2">Z 一定</option>
         </select></label>
         <label><input type="checkbox" data-el="surface" checked>装置外形</label>
+        <label><input type="checkbox" data-el="trails">粒子の軌跡</label>
+        <label data-el="lengthControl" hidden>表示期間<select data-el="length">
+          <option value="0">最初から</option><option value="10">直近10区間</option>
+          <option value="50">直近50区間</option>
+        </select></label>
         <div class="dv-camera">
           <button type="button" data-el="xy">XY</button>
           <button type="button" data-el="xz">XZ</button>
@@ -67,6 +72,7 @@ window.createViewer = function createViewer(container) {
       </div>
       <div data-el="legend" class="dv-row"></div>
       <div data-el="stats"></div>
+      <div data-el="trailInfo" class="dv-info" role="status" hidden></div>
       <div data-el="note" class="dv-info"></div>
       <div class="dv-info">平行投影　ドラッグで回転、Shift＋ドラッグで移動、ホイールで拡大・縮小。記号にカーソルを合わせると詳細を表示します。</div>`;
     container.replaceChildren(root);
@@ -85,6 +91,39 @@ window.createViewer = function createViewer(container) {
     let summary, geometry, points, time, group, center, span, min, max, size;
     let vertices, faces, edges, markers = [];
     let yaw, pitch, zoom, panX, panY, drag, requested;
+    let frameIndex, trails, section, trailColors;
+
+    function syncTrails() {
+        const bins = ["count","mass"].includes(ui.mode.value);
+        ui.trails.disabled = bins || summary.times.length < 2;
+        const show = ui.trails.checked && !ui.trails.disabled;
+        ui.lengthControl.hidden = !show;
+        ui.trailInfo.hidden = !ui.trails.checked && !ui.trails.disabled;
+        if (!show) {
+            trails = null;
+            ui.trailInfo.textContent = bins ? "軌跡は「粒径」または「滞留時間」で表示できます。" :
+                "軌跡には2時刻以上の位置データが必要です。";
+            return;
+        }
+        if (trails) return;
+        ui.trailInfo.textContent = "軌跡を読み込んでいます…";
+        const request = trails = {};
+        loadTrails(group).then(data => {
+            if (trails !== request) return;
+            const paths = summary.groups.map(() => new Map());
+            // IDs are unique only within a diameter group. Each list holds offsets into data.
+            for (let j = 1; j < data.length; j += 6) {
+                const map = paths[data[j+3]], id = data[j+4];
+                if (!map.has(id)) map.set(id, []);
+                map.get(id).push(j);
+            }
+            Object.assign(request, {data, paths});
+            schedule();
+        }).catch(exc => {
+            if (trails !== request) return;
+            ui.trailInfo.textContent = "軌跡を読み込めません。再試行するには一度オフにしてください。" + exc.message;
+        });
+    }
 
     // Deduplicate boundary vertices and edges once. Only draw creases, patch
     // borders and view-dependent silhouettes, not the triangulation.
@@ -160,6 +199,8 @@ window.createViewer = function createViewer(container) {
             ui.width.setAttribute("aria-valuetext",format(2*half)+" m");
         }
         markers = [];
+        section = {axis, lo, hi};
+        syncTrails();
         let count = 0, mass = 0, tracked = 0, peak = 0;
         // The binary frame contains x,y,z,release time,group,id,deposition time.
         for (let j = 0; j < points.length; j += 7) {
@@ -198,7 +239,8 @@ window.createViewer = function createViewer(container) {
             const ratio = low === high ? .5 : clamp((v-low)/(high-low),0,1);
             return colors[Math.round(256*ratio)];
         }
-        for (const m of markers) m.color = color(m.value);
+        trailColors = diameters.map(d => mode === "diameter" ? color(d) : null);
+        for (const m of markers) m.color = mode === "diameter" ? trailColors[m.index] : color(m.value);
         ui.legend.replaceChildren();
         if (mode === "diameter") {
             for (const diameter of [...diameters].sort((a,b) => a-b)) {
@@ -228,6 +270,64 @@ window.createViewer = function createViewer(container) {
         if (!requested) requested = requestAnimationFrame(draw);
     }
 
+    function drawTrails(project, lineColor) {
+        if (!trails?.paths) return 0;
+        const {data, paths} = trails, {axis, lo, hi} = section;
+        const length = Number(ui.length.value), first = length ? Math.max(0, frameIndex-length) : 0;
+        const state = ui.status.value;
+        // In the combined view keep the last recorded paths even after particles leave.
+        const visible = state === "both" ? null : summary.groups.map(() => new Set());
+        if (visible) {
+            for (let j = 0; j < points.length; j += 7) {
+                if (Number.isFinite(points[j+6]) === (state === "wall")) visible[points[j+4]].add(points[j+5]);
+            }
+        }
+        let drawn = 0;
+        const a = {}, b = {};
+        ctx.save();
+        ctx.lineWidth = 1.4;
+        ctx.globalAlpha = .68;
+        for (let i = 0; i < paths.length; i++) {
+            ctx.strokeStyle = trailColors[i] || lineColor;
+            ctx.beginPath();
+            for (const [id, offsets] of paths[i]) {
+                if (visible && !visible[i].has(id)) continue;
+                let started = false;
+                for (let k = 1; k < offsets.length; k++) {
+                    const p = offsets[k-1], q = offsets[k];
+                    if (data[q+5] > frameIndex) break;
+                    if (data[p+5] < first || data[q+5] !== data[p+5]+1) continue;
+                    // Clip in physical coordinates before projecting the segment onto the canvas.
+                    let start = 0, end = 1;
+                    if (axis >= 0) {
+                        const x = data[p+axis], y = data[q+axis];
+                        if (Math.max(x,y) < lo || Math.min(x,y) > hi) continue;
+                        if (x !== y) {
+                            const u = (lo-x)/(y-x), v = (hi-x)/(y-x);
+                            start = Math.max(0,Math.min(u,v));
+                            end = Math.min(1,Math.max(u,v));
+                        }
+                    }
+                    project(a,data,p);
+                    project(b,data,q);
+                    const dx = b.x-a.x, dy = b.y-a.y;
+                    ctx.moveTo(a.x+start*dx,a.y+start*dy);
+                    ctx.lineTo(a.x+end*dx,a.y+end*dy);
+                    started = true;
+                }
+                if (started) drawn++;
+            }
+            ctx.stroke();
+        }
+        ctx.restore();
+        const sample = data[0] > 1 ? `（粒径ごとにIDを${data[0]}刻みで抽出）` : "";
+        const color = ui.mode.value === "age" ? "青線" : "粒径別の線";
+        ui.trailInfo.textContent = `${color}　${drawn} 本${sample}　${format(summary.times[first])} ～ ${format(time)} s。` +
+            "保存位置を直線で結びます。" + (visible ? "" : "追跡終了後も最後の保存位置まで表示します。") +
+            (drawn ? "" : " 表示範囲内に連続した2時刻の位置がありません。");
+        return drawn;
+    }
+
     function draw() {
         requested = null;
         const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -238,8 +338,8 @@ window.createViewer = function createViewer(container) {
         ctx.setTransform(ratio,0,0,ratio,0,0);
         const ca = Math.cos(yaw), sa = Math.sin(yaw), cb = Math.cos(pitch), sb = Math.sin(pitch);
         const scale = Math.max(1, Math.min(w-36, h-36))*zoom/size;
-        function project(p) {
-            const x = p.v[0]-center[0], y = p.v[1]-center[1], z = p.v[2]-center[2];
+        function project(p, v = p.v, j = 0) {
+            const x = v[j]-center[0], y = v[j+1]-center[1], z = v[j+2]-center[2];
             const front = x*sa-y*ca;
             p.x = w/2+panX+scale*(x*ca+y*sa);
             p.y = h/2+panY+scale*(front*sb-z*cb);
@@ -265,6 +365,7 @@ window.createViewer = function createViewer(container) {
             ctx.strokeStyle = "#557591";
             ctx.stroke();
         }
+        const pathCount = drawTrails(project, "#0067c5");
         for (const p of markers) project(p);
         markers.sort((a,b) => a.z-b.z);
         ctx.strokeStyle = "#172c40";
@@ -282,7 +383,7 @@ window.createViewer = function createViewer(container) {
         ctx.font = "bold 13px system-ui";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        if (!markers.length) {
+        if (!markers.length && !pathCount) {
             ctx.fillStyle = "#344e67";
             ctx.fillText("この条件に該当する粒子はありません",w/2,h/2);
         }
@@ -344,8 +445,7 @@ window.createViewer = function createViewer(container) {
     ui.reset.onclick = () => view();
     ui.in.onclick = () => magnify(1.25);
     ui.out.onclick = () => magnify(.8);
-    ui.surface.oninput = schedule;
-    for (const key of ["mode","status","slice","position","width","grid"]) {
+    for (const key of ["surface","mode","status","slice","position","width","grid","trails","length"]) {
         ui[key].oninput = () => {if (summary) buildMarkers();};
     }
     canvas.onpointerdown = e => {
@@ -381,9 +481,11 @@ window.createViewer = function createViewer(container) {
     };
     new ResizeObserver(schedule).observe(canvas);
     return {
-        update(result, patches, frame, frameIndex, groupIndex = -1) {
+        update(result, patches, frame, index, groupIndex = -1) {
+            if (summary !== result || group !== Number(groupIndex)) trails = null;
             summary = result;
             points = frame;
+            frameIndex = index;
             time = result.times[frameIndex];
             group = Number(groupIndex);
             if (geometry !== patches) {
