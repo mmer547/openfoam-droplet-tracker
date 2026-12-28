@@ -41,7 +41,7 @@ function addRow(diameter="", count=1000, percent="") {
     del.type="button";
     del.textContent="×";
     del.setAttribute("aria-label","粒径を削除");
-    del.onclick = () => { row.remove(); preview(); };
+    del.onclick = () => { row.remove(); edited(); };
     row.insertCell().append(del);
     return row;
 }
@@ -140,8 +140,12 @@ function preview() {
     $("schedule").textContent = span>0 && step>0 ? "投入終了 "+fmt(number("start")+number("duration"))+
         " s　／　"+fmt(step)+" s ごとに保存（最終時刻を含む）" : "時刻と保存間隔を確認してください。";
 }
-$("setupForm").oninput=preview;
-$("add").onclick=()=>{const r=addRow(); preview(); r.querySelector("input").focus();};
+function edited() {
+    $("defaultsStatus").textContent="";
+    preview();
+}
+$("setupForm").oninput=edited;
+$("add").onclick=()=>{const r=addRow(); edited(); r.querySelector("input").focus();};
 function syncOutlets() {
     for (const el of $("outlets").querySelectorAll("input")) {
         el.disabled=el.value===$("inlet").value;
@@ -190,19 +194,24 @@ function vec(id) {
     if (v.length!==3 || !v.every(Number.isFinite)) throw Error("初速度と重力加速度は X Y Z の順に3つの数値を入力してください。");
     return v;
 }
+function settings() {
+    const c=Object.fromEntries(numeric.map(k=>[k,$(k).value==="" ? null : number(k)]));
+    const data=rows();
+    return {...c,wall:$("wall").value,engine:$("engine").value,mode:mode(),
+        amount:$("amount").value==="" ? null : number("amount"),inlet_interaction:$("inletInteraction").value,
+        restitution:number("restitution"),tangential_damping:number("damping"),
+        gravity:vec("gravity"),velocity:$("velocity").value.trim()?vec("velocity"):null,rows:data};
+}
 function inputs() {
-    const c=Object.fromEntries(numeric.map(k=>[k,number(k)]));
+    const c=settings();
     if ($("gas").disabled) c.gas=null;
     if ($("mu").disabled) c.mu=null;
-    c.inlet_interaction=$("inletInteraction").value;
-    if ($("wall").value==="rebound" || c.inlet_interaction==="rebound") {
-        c.restitution=number("restitution");
-        c.tangential_damping=number("damping");
+    if ($("restitution").disabled) {
+        delete c.restitution;
+        delete c.tangential_damping;
     }
     return {...c,case:checkedCase,inlet:$("inlet").value,
-        outlets:[...$("outlets").querySelectorAll(":checked")].map(el=>el.value),
-        wall:$("wall").value,engine:$("engine").value,mode:mode(),amount:number("amount"),
-        gravity:vec("gravity"),velocity:$("velocity").value.trim()?vec("velocity"):null,rows:rows()};
+        outlets:[...$("outlets").querySelectorAll(":checked")].map(el=>el.value)};
 }
 $("setupForm").onsubmit=async e=>{
     e.preventDefault();
@@ -289,10 +298,8 @@ $("particles").onclick=handle(async()=>{
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),30000);
 });
-$("reuse").onclick=handle(async()=>{
-    if ($("inputs").disabled) throw Error("計算中は条件を変更できません。");
-    const s=summary;
-    for(const k of [...numeric,"case","engine","wall","amount"]) {
+function applySettings(s) {
+    for(const k of [...numeric,"engine","wall","amount"]) {
         if(k==="gas" && s.gas_properties?.rho) continue;
         if(k==="mu" && (s.gas_properties?.nu || s.gas_properties?.mu)) continue;
         $(k).value=s[k]??"";
@@ -304,8 +311,41 @@ $("reuse").onclick=handle(async()=>{
     $("gravity").value=s.gravity.join(" "); $("velocity").value=s.velocity?.join(" ")||"";
     $("rows").replaceChildren();
     s.rows.forEach(r=>addRow(r.diameter,r.count,r.percent??""));
-    resetCase(); preview(); await show("setup"); await inspect(s);
+    preview();
+}
+$("reuse").onclick=handle(async()=>{
+    if ($("inputs").disabled) throw Error("計算中は条件を変更できません。");
+    const s=summary;
+    $("reuse").closest("details").open=false;
+    $("case").value=s.case;
+    $("defaultsStatus").textContent="";
+    resetCase(); applySettings(s); await show("setup"); await inspect(s);
 });
+async function defaults(action) {
+    const save=action==="save", clear=action==="clear";
+    if (save) {
+        for (const field of $("inputs").querySelectorAll("input")) {
+            if (["case","rho","gas","mu"].includes(field.id) && !field.value && !field.validity.badInput) continue;
+            if (!field.reportValidity()) return;
+        }
+    }
+    if (clear && !confirm("保存したデフォルトを削除し、ケースと入出口名以外を初期設定に戻しますか？")) return;
+    const data=save ? {settings:settings()} : clear ? {settings:null} : {};
+    $("inputs").disabled=true;
+    $("defaultsStatus").textContent="";
+    try {
+        const saved=await api("defaults",data);
+        $("loadDefaults").disabled=$("clearDefaults").disabled=!saved;
+        if (!save && (saved || clear)) applySettings(saved || initialSettings);
+        $("defaultsStatus").textContent=saved ? (save ? "保存しました。" : "デフォルトを適用しました。") :
+            clear ? "初期設定に戻しました。" : action==="load" ? "保存された条件はありません。" : "";
+    } finally {
+        $("inputs").disabled=false;
+    }
+}
+$("saveDefaults").onclick=handle(()=>defaults("save"));
+$("loadDefaults").onclick=handle(()=>defaults("load"));
+$("clearDefaults").onclick=handle(()=>defaults("clear"));
 async function show(next) {
     if(next==="setup" || !summary) pause();
     tab=next;
@@ -391,7 +431,9 @@ window.addEventListener("resize",()=>{if(tab==="viewer" && geometry) viewer.resi
 addRow(20,1000,50);
 addRow(100,1000,50);
 preview();
+const initialSettings=settings();
 handle(async()=>{
+    try { await defaults("startup"); } catch(exc) { error(exc.message); }
     await historyList();
     const s=await api("status");
     if (s.state!=="done") await report(s);

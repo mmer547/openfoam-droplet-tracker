@@ -34,10 +34,8 @@ def resolve_gas(config, properties):
     return dict(config, gas=gas, nu=nu, mu=mu, gas_properties=properties)
 
 
-def prepare(config):
-    mode = config["mode"]
-    if mode not in ("count", "rate", "mass"):
-        raise ValueError("投入方式を選択してください。")
+def prepare(config, *, for_defaults=False):
+    groups = injection_groups(config, for_defaults=for_defaults)
     if config["wall"] not in ("stick", "rebound") or config["engine"] not in ("vtk", "cell", "parcel"):
         raise ValueError("壁条件または追跡方法が不正です。")
     inlet_interaction = config.get("inlet_interaction", "escape")
@@ -49,11 +47,10 @@ def prepare(config):
             value = config.get(key, default)
             if type(value) not in (int, float) or not 0 <= value <= 1:
                 raise ValueError(f"{label}は 0 以上 1 以下の数値で指定してください。")
-    rho = positive(config["rho"], "液体密度")
     properties = config.get("gas_properties", {})
-    if not properties.get("rho", {}).get("field"):
+    if not properties.get("rho", {}).get("field") and (not for_defaults or config["gas"] is not None):
         positive(config.get("gas"), "気体密度")
-    if config.get("mu") is not None or not any(p.get("field") for p in properties.values()):
+    if config.get("mu") is not None or (not for_defaults and not any(p.get("field") for p in properties.values())):
         positive(config.get("mu"), "気体の粘性係数")
     dt = positive(config["dt"], "時間刻み")
     positive(config["interval"], "保存間隔")
@@ -62,21 +59,32 @@ def prepare(config):
         raise ValueError("開始・終了時刻と時間刻みを確認してください。")
     if duration < 0 or duration > end-start + math.ulp(end):
         raise ValueError("投入時間は追跡期間内にしてください。")
-    if mode == "rate" and duration <= 0:
-        raise ValueError("質量流量指定には 0 s より長い投入時間が必要です。")
     if not isinstance(config["seed"], int) or config["seed"] < 0:
         raise ValueError("乱数シードには 0 以上の整数を指定してください。")
     for v in [config["gravity"]] + ([] if config["velocity"] is None else [config["velocity"]]):
         if len(v) != 3 or not all(math.isfinite(x) for x in v):
             raise ValueError("ベクトルは有限の3成分で指定してください。")
-    outlets = config["outlets"]
-    if not outlets or len(set(outlets)) != len(outlets) or config["inlet"] in outlets:
-        raise ValueError("入口と異なる出口を1つ以上指定してください。")
+    if not for_defaults:
+        outlets = config["outlets"]
+        if not outlets or len(set(outlets)) != len(outlets) or config["inlet"] in outlets:
+            raise ValueError("入口と異なる出口を1つ以上指定してください。")
+    return groups
+
+
+def injection_groups(config, *, for_defaults=False):
+    """Use the same mass and integer counts for the GUI preview and the tracker."""
+    mode = config["mode"]
+    if mode not in ("count", "rate", "mass"):
+        raise ValueError("投入方式を選択してください。")
+    rho = config["rho"]
+    if not for_defaults or rho is not None:
+        positive(rho, "液体密度")
     rows = config["rows"]
     if not rows or len(set(r["diameter"] for r in rows)) != len(rows):
         raise ValueError("異なる粒径を1つ以上指定してください。")
     if mode != "count":
-        total = positive(config["amount"], "投入量") * .001 * (duration if mode == "rate" else 1)
+        duration = positive(config["duration"], "投入時間") if mode == "rate" else 1
+        total = positive(config["amount"], "投入量") * .001 * duration
         pct = math.fsum(positive(r["percent"], "質量比") for r in rows)
         if not math.isclose(pct, 100, rel_tol=0., abs_tol=1e-8):
             raise ValueError("粒径別の質量比は合計 100 % にしてください。")
@@ -86,6 +94,8 @@ def prepare(config):
         n = row["count"]
         if not isinstance(n, int) or n < 1:
             raise ValueError("各粒径の追跡数は正の整数で指定してください。")
+        if for_defaults and rho is None:
+            continue
         one = positive(rho * math.pi/6 * (d * 1e-6)**3, "液滴質量")
         m = one if mode == "count" else positive(total * row["percent"]/pct / n, "代表粒子質量")
         groups.append(dict(diameter_um=d, count=n, weight=positive(m/one, "換算個数"),

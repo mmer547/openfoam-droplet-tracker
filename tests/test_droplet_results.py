@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from droplet_app import case_info
+from droplet_app import Jobs, case_info
 from droplet_results import calculate, prepare, read_result
 from gas_properties import gas_properties
 from test_parcel_tracking import two_boxes
@@ -97,6 +97,42 @@ class DropletResultsTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.config = config(make_case(self.folder/"case"))
+
+    def test_defaults_survive_restart_without_case_or_flow(self):
+        folder = self.folder/"results"
+        jobs = Jobs(folder)
+        self.assertIsNone(jobs.defaults({}))
+        c = dict(self.config, inlet_interaction="rebound", restitution=.97, tangential_damping=.09,
+                 velocity=[-10., 0., 0.], gas_properties={"nu": {"value": 1.5e-5}})
+        for mode in ("count", "mass", "rate"):
+            c["mode"] = mode
+            jobs.defaults({"settings": c})
+            saved = Jobs(folder).defaults({})
+            expected = {k: v for k, v in c.items() if k not in ("case", "inlet", "outlets", "gas_properties")}
+            self.assertEqual(saved, expected)
+            self.assertEqual(prepare(dict(saved, inlet="feed", outlets=["exit"])), prepare(c))
+        result = folder/"existing.drops"
+        result.touch()
+        jobs.defaults({"settings": None})
+        self.assertIsNone(Jobs(folder).defaults({}))
+        self.assertTrue(result.exists())
+
+    def test_defaults_allow_blank_density_but_validate_before_replacing(self):
+        jobs = Jobs(self.folder)
+        c = dict(self.config, inlet_interaction="escape", rho=None, gas=None, mu=None)
+        saved = jobs.defaults({"settings": c})
+        self.assertIsNone(saved["rho"])
+        with self.assertRaisesRegex(ValueError, "液体密度"):
+            prepare(c)
+        for changes in (dict(rows=c["rows"]*2), dict(mode="mass", rows=c["rows"][:1]),
+                        dict(dt=0), dict(wall="rebound", restitution=-.1), dict(gas=-1)):
+            with self.assertRaises(ValueError):
+                jobs.defaults({"settings": dict(c, **changes)})
+            self.assertEqual(jobs.defaults({}), saved)
+        (self.folder/"defaults.json").write_text("{")
+        with self.assertRaisesRegex(ValueError, "デフォルト"):
+            jobs.defaults({})
+        self.assertEqual(jobs.defaults({"settings": c}), saved)
 
     def test_case_viscosity_and_manual_or_constant_density(self):
         path = self.folder/"case/constant/transportProperties"

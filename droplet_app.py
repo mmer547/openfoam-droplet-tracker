@@ -20,6 +20,20 @@ ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 
 
+def checked_defaults(data):
+    # Only reusable form values belong here. Case paths, patches and fields stay local to a run.
+    keys = ("engine", "mode", "wall", "inlet_interaction", "rho", "gas", "mu",
+            "start", "end", "duration", "dt", "interval", "seed", "velocity", "gravity")
+    settings = {k: data[k] for k in keys}
+    settings["amount"] = data.get("amount")
+    settings["restitution"] = data.get("restitution", 1)
+    settings["tangential_damping"] = data.get("tangential_damping", 0)
+    settings["rows"] = [dict(diameter=r["diameter"], count=r.get("count"), percent=r.get("percent"))
+                        for r in data["rows"]]
+    prepare(settings, for_defaults=True)
+    return settings
+
+
 def choose_case():
     if sys.platform == "win32":
         import ctypes as c
@@ -87,6 +101,31 @@ class Jobs:
         self.lock = threading.Lock()
         self.status = {"state": "idle"}
         self.process = None
+
+    def _save_json(self, path, settings):
+        body = json.dumps(settings, allow_nan=False, indent=2)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.folder) as temp:
+            pending = Path(temp)/path.name
+            pending.write_text(body, encoding="utf-8")
+            pending.replace(path)
+
+    def defaults(self, data):
+        path = self.folder/"defaults.json"
+        with self.lock:
+            if "settings" not in data:
+                try:
+                    return checked_defaults(json.loads(path.read_text(encoding="utf-8")))
+                except FileNotFoundError:
+                    return None
+                except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError("デフォルトを読み込めません。条件を確認して保存し直してください。") from exc
+            if data["settings"] is None:
+                path.unlink(missing_ok=True)
+                return None
+            settings = checked_defaults(data["settings"])
+            self._save_json(path, settings)
+            return settings
 
     def start(self, config):
         info = case_info(config["case"])
@@ -197,6 +236,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def api(self, data):
         jobs = self.server.jobs
+        if self.path == "/defaults":
+            return jobs.defaults(data)
         if self.path == "/list":
             return dict(folder=str(jobs.folder), results=sorted(
                 (p.name for p in jobs.folder.glob("*.drops") if p.is_file()), reverse=True))
