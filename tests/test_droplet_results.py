@@ -195,6 +195,26 @@ class DropletResultsTests(unittest.TestCase):
         self.assertIsNone(Jobs(folder).defaults({}))
         self.assertTrue(result.exists())
 
+    def test_automatic_seed_is_saved_once_per_run_and_replays_all_frames(self):
+        jobs = Jobs(self.folder)
+        c = dict(self.config, seed=None, inlet_interaction="escape")
+        first, second, replay = [self.folder/name for name in ("first.drops", "second.drops", "replay.drops")]
+        with patch("droplet_tracker.droplet_results.secrets.randbits", side_effect=[0, 2**32-1]) as draw:
+            jobs.defaults({"settings": c})
+            self.assertIsNone(Jobs(self.folder).defaults({})["seed"])
+            calculate(c, first)
+            calculate(c, second)
+            saved = json.loads(read_result(first, "summary"))
+            self.assertEqual(saved["seed"], 0)
+            self.assertEqual(json.loads(read_result(second, "summary"))["seed"], 2**32-1)
+            self.assertIsNone(c["seed"])
+            calculate(dict(c, seed=saved["seed"]), replay)
+            self.assertEqual(draw.call_count, 2)
+        self.assertNotEqual(read_result(first, "points", 0), read_result(second, "points", 0))
+        for i in range(len(saved["times"])):
+            self.assertEqual(read_result(first, "points", i), read_result(replay, "points", i))
+        self.assertEqual(read_result(first, "particles"), read_result(replay, "particles"))
+
     def test_defaults_allow_blank_density_but_validate_before_replacing(self):
         jobs = Jobs(self.folder)
         c = dict(self.config, inlet_interaction="escape", rho=None, gas=None, mu=None)
@@ -603,6 +623,7 @@ class DropletResultsTests(unittest.TestCase):
                         dict(mode="mass", rows=self.config["rows"][:1]),
                         dict(rows=self.config["rows"]*2), dict(rows=[dict(count=0, diameter=20)]),
                         dict(rho=math.nan), dict(dt=0.), dict(duration=2.), dict(seed=-1),
+                        dict(seed=1.5), dict(seed=True),
                         dict(outlets=["inlet"]), dict(outlets=["outletA"]*2)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 prepare(dict(self.config, **changes))

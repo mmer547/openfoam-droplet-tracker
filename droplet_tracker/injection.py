@@ -219,8 +219,9 @@ class Placement:
     def preview(self, config):
         import numpy as np
         from track_particles import sample_surface, wall_names
-        from .droplet_results import injection_groups
+        from .droplet_results import checked_seed, injection_groups
         from .finite_wall import inset_patches, sample_inlet
+        base_seed = checked_seed(config["seed"], generate=True)
         self.load_sampler()
         sources = config.get("sources", [dict(shape="inlet")])
         inlet = config.get("inlet")
@@ -235,7 +236,7 @@ class Placement:
             source = sources[index]
             d, count = group["diameter_um"], group["count"]
             n = min(count, 100_000)
-            seed = config["seed"]+i
+            seed = base_seed+i
             radius = d*1e-6/2 if model not in ("point", "point-slide") else 0.
             if not n:
                 result.append(dict(source=index, diameter_um=d, count=0, checked=0, points=[],
@@ -260,4 +261,4 @@ class Placement:
             points = np.column_stack((xyz[shown], status[shown])).ravel().tolist()
             result.append(dict(source=index, diameter_um=d, count=count, checked=n, points=points,
                                outside=int(outside.sum()), overlap=int(overlap.sum())))
-        return dict(groups=result)
+        return dict(groups=result, seed=base_seed)

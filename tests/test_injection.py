@@ -5,8 +5,9 @@ from pathlib import Path
 import numpy as np
 
 from droplet_app import Jobs
+from droplet_tracker.droplet_results import calculate
 from droplet_tracker.injection import sample_source, validate_source
-from test_droplet_results import config, make_case
+from test_droplet_results import config, make_case, points
 
 
 class SourceTests(unittest.TestCase):
@@ -123,6 +124,21 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual([g["outside"] for g in groups], [0, 0, 0, 0, 32, 16])
         self.assertEqual([g["overlap"] for g in groups], [0, 0, 0, 16, 0, 0])
         self.assertEqual([g["points"][3] for g in groups], [0, 0, 0, 2, 1, 1])
+
+    def test_preview_seed_reproduces_internal_releases(self):
+        source = dict(shape="disk", center=[.2, .5, .5], normal=[1, 0, 0], radius=.2,
+                      mode="count", rows=self.config["rows"])
+        c = dict(self.config, sources=[source], seed=None, duration=0., interval=.05)
+        preview = self.jobs.placement_data("/preview", c)
+        self.assertIs(type(preview["seed"]), int)
+        fixed = dict(c, seed=preview["seed"])
+        self.assertEqual(preview, self.jobs.placement_data("/preview", fixed))
+        result = self.jobs.folder/"preview.drops"
+        saved = calculate(fixed, result)
+        self.assertEqual(saved["seed"], preview["seed"])
+        for i, group in enumerate(preview["groups"]):
+            xyz = np.asarray(group["points"]).reshape(-1, 4)[:, :3]
+            np.testing.assert_allclose(points(result, 0, i)[:, :3], xyz+[.05, 0, 0])
 
     def test_inlet_and_large_preview(self):
         inlet = self.jobs.placement_data("/preview", self.config)["groups"]

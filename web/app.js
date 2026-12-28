@@ -32,6 +32,8 @@ if (matchMedia("(max-width: 48rem)").matches) {
     for (const details of $("inputs").querySelectorAll("details")) details.open=false;
 }
 const numeric = ["rho","gas","mu","start","end","dt","duration","interval","seed"];
+let previewSeed=null;
+$("seed").oninput=()=>{previewSeed=null;};
 async function api(action, body = {}) {
     const res = await fetch("/"+action, {method:"POST", headers:{"Content-Type":"application/json"},
                                         body:JSON.stringify(body), keepalive:action==="theme"});
@@ -285,6 +287,7 @@ function syncOutlets() {
 }
 $("inlet").onchange=syncOutlets;
 function resetCase() {
+    previewSeed=null;
     checkedCase="";
     caseState("「参照」から .foam ファイルを開くか、パスを入力して境界・物性を取得します。");
     gasProperties={};
@@ -357,6 +360,8 @@ function settings() {
 }
 function inputs() {
     const c=settings();
+    if (!$("seed").validity.valid) throw Error("乱数シードは空欄にするか、0 以上の整数を指定してください。");
+    c.seed??=previewSeed;
     sources.collect(c);
     if ($("gas").disabled) c.gas=null;
     if ($("mu").disabled) c.mu=null;
@@ -381,7 +386,9 @@ $("setupForm").onsubmit=async e=>{
             $("inputs").disabled=false;
             return;
         }
-        await report(await api("start",c));
+        const job=await api("start",c);
+        previewSeed=null;
+        await report(job);
     } catch(exc) { $("inputs").disabled=false; error(exc.message); }
 };
 $("stop").onclick=handle(async()=>report(await api("stop")));
@@ -467,7 +474,7 @@ async function openResult(name) {
         "追跡 "+s.engine+" / sphereDrag　壁面判定 "+contact+samplingText(s),
         gasText(s.gas_properties || {}, s.gas, s.mu),
         "重力 "+s.gravity.join(" ")+" m/s²",
-        "追跡 "+s.start+" ～ "+s.end+" s　刻み "+s.dt+" s　保存 "+s.stride+" ステップごと　シード "+s.seed+" から順番",
+        "追跡 "+s.start+" ～ "+s.end+" s　刻み "+s.dt+" s　保存 "+s.stride+" ステップごと　乱数シード "+s.seed+" から順番",
         "投入時間 "+s.duration+" s　投入総質量 "+fmt(s.groups.reduce((a,g)=>a+g.mass_kg*g.count,0)*1e6)+" mg",
         ...sourceParams,
         ...s.groups.map(g=>{
@@ -499,6 +506,7 @@ function applyRates(s) {
     s.rows.forEach(r=>addRow(r.diameter??"",s.track_all ? 1000 : r.count??"",r.percent??""));
 }
 function applySettings(s) {
+    previewSeed=null;
     for(const k of [...numeric,"engine","wall"]) {
         if(k==="gas" && s.gas_properties?.rho) continue;
         if(k==="mu" && (s.gas_properties?.nu || s.gas_properties?.mu)) continue;

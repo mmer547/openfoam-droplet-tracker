@@ -249,8 +249,9 @@ function createSources() {
         status("全領域の投入点を確認しています…");
         try {
             const sources=candidates(s);
-            const {groups}=await api("preview",{...inputs(),sources});
+            const {groups,seed}=await api("preview",{...inputs(),sources});
             if(id!==revision) return;
+            if($("seed").value==="") previewSeed=seed;
             view.setPreview(groups);
             let failed=false;
             const lines=groups.map(g=>{
@@ -260,7 +261,7 @@ function createSources() {
                     " 個　有効 "+integer(checked-g.outside-g.overlap)+"　領域外 "+integer(g.outside)+"　壁との重なり "+integer(g.overlap);
             });
             status([failed?"⚠ 無効な点があります。位置や寸法を調整してください。":"確認した点はすべて有効です。計算前に内部投入の全点を検査します。",
-                ...lines].join("\n"),failed?"error":"ok");
+                "乱数シード "+seed,...lines].join("\n"),failed?"error":"ok");
         } catch(exc) {if(id===revision) status(exc.message,"error");}
         finally {if(id===revision) $("checkSources").disabled=false;}
     };

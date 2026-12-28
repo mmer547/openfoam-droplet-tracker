@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import math
+import secrets
 import sqlite3
 import struct
 import zlib
@@ -49,6 +50,15 @@ def check_vector(v):
         raise ValueError("ベクトルは有限の3成分で指定してください。")
 
 
+def checked_seed(seed, *, generate=False):
+    # Keep automatic mode in defaults. Resolve it only for a preview or an actual run.
+    if seed is None:
+        return secrets.randbits(32) if generate else None
+    if type(seed) is not int or seed < 0:
+        raise ValueError("乱数シードは空欄にするか、0 以上の整数を指定してください。")
+    return seed
+
+
 def prepare(config, *, for_defaults=False):
     groups = injection_groups(config, for_defaults=for_defaults)
     sampling_settings(config, groups)
@@ -75,8 +85,7 @@ def prepare(config, *, for_defaults=False):
         raise ValueError("開始・終了時刻と時間刻みを確認してください。")
     if duration < 0 or duration > end-start + math.ulp(end):
         raise ValueError("投入時間は追跡期間内にしてください。")
-    if not isinstance(config["seed"], int) or config["seed"] < 0:
-        raise ValueError("乱数シードには 0 以上の整数を指定してください。")
+    checked_seed(config["seed"])
     check_vector(config["gravity"])
     if "sources" not in config and config.get("velocity") is not None:
         check_vector(config["velocity"])
@@ -291,6 +300,7 @@ def calculate(config, path, progress=lambda group, t: None):
     properties = gas_properties(marker)
     config = resolve_gas(config, properties)
     groups = prepare(config)
+    config["seed"] = checked_seed(config["seed"], generate=True)
     if "sources" in config:
         config.setdefault("inlet", None)
         # Rows are stored in source order, including sizes that round to zero.
