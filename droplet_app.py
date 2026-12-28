@@ -14,8 +14,8 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from droplet_results import injection_groups, prepare, read_result, resolve_gas, sampling_settings
-from gas_properties import gas_properties
+from droplet_tracker.droplet_results import injection_groups, prepare, read_result, resolve_gas, sampling_settings
+from droplet_tracker.gas_properties import gas_properties
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -87,7 +87,7 @@ def case_info(value):
 
 
 def worker(directory):
-    from droplet_results import calculate
+    from droplet_tracker.droplet_results import calculate
     config = json.loads((directory/"config.json").read_text(encoding="utf-8"))
     def send(**event):
         # pvpython buffers print() until exit, including calls with flush=True.

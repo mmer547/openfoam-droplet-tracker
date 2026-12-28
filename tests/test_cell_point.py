@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from cell_point import CellPointData
+from droplet_tracker.cell_point import CellPointData
 from track_particles import CellPointFlow, sample_surface
 
 

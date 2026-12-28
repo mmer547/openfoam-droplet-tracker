@@ -9,8 +9,8 @@ import numpy as np
 import vtk
 from vtk.util.numpy_support import vtk_to_numpy
 
-from cell_point import CellPointData
-from parcel_tracking import ParcelTracker
+from droplet_tracker.cell_point import CellPointData
+from droplet_tracker.parcel_tracking import ParcelTracker
 from track_particles import Boundaries, CellPointFlow, run
 
 

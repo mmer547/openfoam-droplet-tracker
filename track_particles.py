@@ -13,9 +13,9 @@ from pathlib import Path
 import numpy as np
 import vtk
 from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
-from gas_properties import steady_case
-from parallel_sampling import ParallelSampler, capacity, sampling_plan
-from wall_interaction import reflect_outward
+from droplet_tracker.gas_properties import steady_case
+from droplet_tracker.parallel_sampling import ParallelSampler, capacity, sampling_plan
+from droplet_tracker.wall_interaction import reflect_outward
 
 
 DEFAULT_CELL_CACHE_SIZE = 1024
@@ -279,7 +279,7 @@ class Flow:
 class CellPointFlow(Flow):
     def __init__(self, marker):
         super().__init__(marker)
-        from cell_point import CellPointData
+        from droplet_tracker.cell_point import CellPointData
         self.sampler = CellPointData(Path(marker).parent / "postProcessing/trackerCellPoint", self.times)
 
     def values(self, index):
@@ -718,7 +718,7 @@ def local_gas(a, flow, samples):
 
 
 def run_parcels(a, flow, boundaries, seeds, releases, start, observer=None):
-    from parcel_tracking import ParcelTracker
+    from droplet_tracker.parcel_tracking import ParcelTracker
     tracker = ParcelTracker(flow.sampler, boundaries.names, len(seeds), a.diameter,
                             a.liquid_density, a.gas_density, a.gas_viscosity, a.gravity, 1.)
     if flow.gas_fields:

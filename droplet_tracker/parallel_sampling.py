@@ -70,13 +70,15 @@ class ParallelSampler:
         command = [sys.executable]
         if Path(sys.executable).stem.lower() == "pvpython":
             command.append("--disable-registry")
-        command.extend([str(Path(__file__).resolve()), str(marker), str(index)])
+        # Run from the project root so imports also work when launched from a case directory.
+        root = Path(__file__).resolve().parents[1]
+        command.extend(["-m", "droplet_tracker.parallel_sampling", str(Path(marker).resolve()), str(index)])
         env = dict(os.environ, VTK_SMP_MAX_THREADS="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
         try:
             for rank in range(1, workers):
                 size = capacity(cache, workers, rank)
                 self.children.append(subprocess.Popen(
-                    [*command, str(size)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env))
+                    [*command, str(size)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, cwd=root))
         except BaseException:
             self.close()
             raise

@@ -1,7 +1,7 @@
 """Face-by-face parcel motion for a stationary, positive-volume tet decomposition."""
 import numpy as np
 from vtk.util.numpy_support import vtk_to_numpy
-from wall_interaction import reflect_outward
+from .wall_interaction import reflect_outward
 
 
 class ParcelTracker:

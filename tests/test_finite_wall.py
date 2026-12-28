@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 import vtk
 
-from finite_wall import SlidingWall, inset_patches, sample_inlet
+from droplet_tracker.finite_wall import SlidingWall, inset_patches, sample_inlet
 from track_particles import Boundaries, sample_surface, triangles
 
 

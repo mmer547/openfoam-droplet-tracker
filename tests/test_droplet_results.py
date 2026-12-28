@@ -9,9 +9,9 @@ from unittest.mock import patch
 import numpy as np
 
 from droplet_app import Jobs, case_info
-from droplet_results import calculate, injection_groups, prepare, read_result
-from gas_properties import gas_properties
-from parallel_sampling import capacity, sampling_plan
+from droplet_tracker.droplet_results import calculate, injection_groups, prepare, read_result
+from droplet_tracker.gas_properties import gas_properties
+from droplet_tracker.parallel_sampling import capacity, sampling_plan
 from test_parcel_tracking import two_boxes
 from track_particles import CellPointFlow, Flow, sample_surface
 
@@ -102,7 +102,7 @@ class DropletResultsTests(unittest.TestCase):
     def test_sampling_settings_and_total_cache_limit(self):
         self.assertEqual(sampling_plan(20), (1, 1024))
         self.assertEqual(sampling_plan(8, 4), (1, 1024))
-        with patch("parallel_sampling.os.cpu_count", return_value=32):
+        with patch("droplet_tracker.parallel_sampling.os.cpu_count", return_value=32):
             self.assertEqual(sampling_plan(764), (1, 8192))
             self.assertEqual(sampling_plan(2048), (2, 8192))
             self.assertEqual(sampling_plan(10000), (4, 8192))

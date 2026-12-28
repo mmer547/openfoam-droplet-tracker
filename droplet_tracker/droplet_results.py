@@ -10,8 +10,8 @@ from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 
-from gas_properties import gas_properties
-from parallel_sampling import sampling_plan
+from .gas_properties import gas_properties
+from .parallel_sampling import sampling_plan
 
 DEPOSITS = -1
 PARTICLES = -2
@@ -312,7 +312,7 @@ def calculate(config, path, progress=lambda group, t: None):
             if group["count"]:
                 contact = boundaries
                 if model != "point":
-                    from finite_wall import contact_boundaries
+                    from .finite_wall import contact_boundaries
                     contact = contact_boundaries(patches, walls, set(outlets), args, model, **options)
                 run(args, flow=flow, patches=patches, boundaries=contact, observer=recorder)
             recorder.finish()
