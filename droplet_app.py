@@ -7,13 +7,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from droplet_results import injection_groups, prepare, read_result, resolve_gas
+from droplet_results import injection_groups, prepare, read_result, resolve_gas, sampling_settings
 from gas_properties import gas_properties
 
 ROOT = Path(__file__).resolve().parent
@@ -25,6 +26,9 @@ def checked_defaults(data):
     keys = ("engine", "mode", "wall", "inlet_interaction", "rho", "gas", "mu",
             "start", "end", "duration", "dt", "interval", "seed", "velocity", "gravity")
     settings = {k: data[k] for k in keys}
+    for key in ("workers", "cell_cache_size"):
+        if key in data:
+            settings[key] = data[key]
     settings["amount"] = data.get("amount")
     settings["restitution"] = data.get("restitution", 1)
     settings["tangential_damping"] = data.get("tangential_damping", 0)
@@ -136,12 +140,15 @@ class Jobs:
         info = case_info(config["case"])
         config["case"] = info["case"]
         groups = prepare(resolve_gas(config, info["gas_properties"]))
+        workers, cache = sampling_settings(config, groups)
         with self.lock:
             if self.status["state"] in ("running", "stopping", "saving"):
                 raise ValueError("計算中です。")
             self.folder.mkdir(parents=True, exist_ok=True)
             name = datetime.now().strftime("%Y%m%d-%H%M%S-%f")+".drops"
+            self.started = time.monotonic()
             self.status = dict(state="running", time=config["start"], group=0, total=len(groups),
+                               workers_used=workers, cache_used=cache, elapsed=0,
                                diameters=[g["diameter_um"] for g in groups], start=config["start"],
                                end=config["end"], name=name)
             threading.Thread(target=self.run, args=(config, name), daemon=False).start()
@@ -191,7 +198,7 @@ class Jobs:
                 self.process = None
                 if self.status["state"] == "stopping":
                     final = "cancelled"
-                self.status.update(state=final, log=log)
+                self.status.update(state=final, log=log, elapsed=time.monotonic()-self.started)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -258,6 +265,8 @@ class Handler(BaseHTTPRequestHandler):
             return jobs.stop()
         if self.path == "/status":
             with jobs.lock:
+                if jobs.status["state"] in ("running", "stopping", "saving"):
+                    jobs.status["elapsed"] = time.monotonic()-jobs.started
                 return jobs.status.copy()
         if self.path in ("/summary", "/geometry", "/points", "/particles"):
             name = data["name"]

@@ -115,6 +115,7 @@ function preview() {
         : weighted ? "質量比と代表粒子の追跡数を粒径ごとに指定します。液滴数は質量から換算します。"
         : "1 個の追跡粒子を 1 滴として計算します。";
     $("durationHelp").textContent = m==="rate" ? "一定流量で投入します。0 s は指定できません。" : "0 s で一括投入、正の値で均等に連続投入します。";
+    $("sampling").hidden=$("workers").disabled=$("cellCache").disabled=$("engine").value!=="vtk";
     $("engineHelp").textContent = $("engine").value==="vtk" ? "定常計算は最終保存場を固定し、非定常計算は保存時刻間を補間します。"
         : "事前に exportCellPoint での出力が必要です。" + ($("engine").value==="parcel" ? " 固定した1時刻のみ使用できます。" : "");
     for (const el of document.querySelectorAll(".ratio")) {
@@ -286,6 +287,7 @@ function settings() {
         for(const r of data) delete r.count;
     }
     return {...c,wall:$("wall").value,engine:$("engine").value,mode:mode(),
+        workers:Number($("workers").value),cell_cache_size:$("cellCache").value==="" ? 0 : number("cellCache"),
         amount:$("amount").value==="" ? null : number("amount"),inlet_interaction:$("inletInteraction").value,
         restitution:number("restitution"),tangential_damping:number("damping"),
         gravity:vec("gravity"),velocity:$("velocity").value.trim()?vec("velocity"):null,rows:data};
@@ -315,6 +317,9 @@ $("setupForm").onsubmit=async e=>{
     } catch(exc) { $("inputs").disabled=false; error(exc.message); }
 };
 $("stop").onclick=handle(async()=>report(await api("stop")));
+function samplingText(s) {
+    return s.cache_used ? "　CPU "+s.workers_used+" 並列　キャッシュ上限 "+integer(s.cache_used)+" セル" : "";
+}
 async function report(j) {
     clearTimeout(pollTimer);
     const running=["running","stopping","saving"].includes(j.state);
@@ -325,15 +330,18 @@ async function report(j) {
     $("job").hidden=j.state==="idle";
     $("logPanel").hidden=!j.log;
     $("log").textContent=j.log||"";
+    const elapsed=j.elapsed==null ? "" : "　経過 "+Math.floor(j.elapsed)+" 秒";
     if(running) {
         const pct=(j.group+(j.time-j.start)/(j.end-j.start))/j.total;
+        const eta=j.elapsed>=5 && pct>0 && pct<1 ? "　残り約 "+Math.ceil(j.elapsed*(1-pct)/pct)+" 秒" : "";
         $("progress").value=pct;
         $("status").textContent=j.state==="running" ?
             "計算中　"+j.diameters[j.group]+" µm　("+ (j.group+1)+" / "+j.total+")　"+fmt(j.time)+" s　"+Math.floor(100*pct)+" %"
+            +samplingText(j)+elapsed+eta
             : j.state==="stopping" ? "中断しています…" : "結果を保存しています…";
         pollTimer=setTimeout(handle(async()=>report(await api("status"))),450);
     } else if(j.state==="done") {
-        $("status").textContent="計算終了　"+j.name;
+        $("status").textContent="✓ 計算終了　"+j.name+samplingText(j)+elapsed;
         await historyList();
         await openResult(j.name);
     } else if(j.state==="failed") {
@@ -397,6 +405,8 @@ function applySettings(s) {
         $(k).value=s[k]??"";
     }
     $("restitution").value=s.restitution??1;
+    $("workers").value=s.workers??0;
+    $("cellCache").value=s.cell_cache_size||"";
     $("damping").value=s.tangential_damping??0;
     $("inletInteraction").value=s.inlet_interaction??"escape";
     $("setupForm").elements.mode.value=s.mode;

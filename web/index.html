@@ -103,6 +103,14 @@
             <label>位置・収支の保存間隔 [s]<input id="interval" type="number" min="0" step="any" required value="0.05"></label>
             <label>乱数シード<input id="seed" type="number" min="0" required value="42"></label>
             <div id="schedule" class="muted"></div>
+            <details id="sampling"><summary>並列計算とキャッシュ</summary>
+              <label>CPU 並列数<select id="workers">
+                <option value="0">自動</option><option>1</option><option>2</option>
+                <option>4</option><option>8</option><option>16</option>
+              </select></label>
+              <label>セルキャッシュ上限 [セル]<input id="cellCache" type="number" min="1" step="1" placeholder="自動"></label>
+              <p class="muted">全プロセスの合計です。空欄で自動調整します。並列数を増やすとメッシュの保持に必要なメモリが増えます。</p>
+            </details>
             <details><summary>デフォルト条件</summary>
               <div class="defaults">
                 <button type="button" id="saveDefaults">デフォルトとして保存</button>

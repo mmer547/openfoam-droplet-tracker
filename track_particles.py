@@ -5,7 +5,7 @@ import gzip
 import math
 import re
 import os
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import lru_cache
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -14,6 +14,7 @@ import numpy as np
 import vtk
 from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 from gas_properties import steady_case
+from parallel_sampling import ParallelSampler, capacity, sampling_plan
 from wall_interaction import reflect_outward
 
 
@@ -96,8 +97,9 @@ class CellSampler:
                 return weights / weights.sum()
         raise ValueError(f"セル内の補間に失敗しました。位置 [m] {point}")
 
-    def locate(self, point):
-        cid = self.locator.FindCell(point)
+    def locate(self, point, cid=None):
+        if cid is None:
+            cid = self.locator.FindCell(point)
         if (cid >= 0 and self.locator.InsideCellBounds(point, cid)
                 and self.cell(cid)[2].EvaluateFunction(point) < -self.tol):
             return cid
@@ -115,11 +117,11 @@ class CellSampler:
                 return cid
         return -1
 
-    def stencil(self, xyz):
+    def stencil(self, xyz, candidates=None):
         rows, nodes, coeffs = [], [], []
         valid = np.zeros(len(xyz), dtype=bool)
         for i, point in enumerate(xyz):
-            cid = self.locate(point)
+            cid = self.locate(point, None if candidates is None else int(candidates[i]))
             if cid < 0:
                 continue
             cell, ids, _, faces = self.cell(cid)
@@ -141,8 +143,11 @@ class CellSampler:
 
 class Flow:
     gas_fields = ()
+    workers = 1
 
-    def __init__(self, marker, cell_cache_size=DEFAULT_CELL_CACHE_SIZE):
+    def __init__(self, marker, cell_cache_size=DEFAULT_CELL_CACHE_SIZE, workers=1):
+        self.marker = marker
+        self.workers = workers
         self.cell_cache_size = cell_cache_size
         self.reader = vtk.vtkOpenFOAMReader()
         self.reader.SetFileName(str(marker))
@@ -163,6 +168,11 @@ class Flow:
         self.cache = {}
         self.sample_cache = {}
         self.sampler = None
+
+    def close(self):
+        if isinstance(self.sampler, ParallelSampler):
+            self.sampler.close()
+            self.sampler = None
 
     def enable_gas_fields(self, properties):
         self.gas_fields = tuple(k for k, v in properties.items() if v.get("field"))
@@ -228,7 +238,10 @@ class Flow:
 
     def _sample_between(self, lower, upper, weight, xyz):
         if self.sampler is None:
-            self.sampler = CellSampler(self.field(lower), self.cell_cache_size)
+            size = capacity(self.cell_cache_size, self.workers, 0)
+            local = CellSampler(self.field(lower), size)
+            self.sampler = (ParallelSampler(local, self.marker, lower, self.workers, self.cell_cache_size)
+                            if self.workers > 1 else local)
         valid, rows, nodes, coeffs = self.sampler.stencil(xyz)
 
         def probe(i):
@@ -787,11 +800,25 @@ def run_parcels(a, flow, boundaries, seeds, releases, start, observer=None):
 
 
 def run(a, *, flow=None, patches=None, boundaries=None, observer=None):
-    if flow is None:
-        if getattr(a, "cell_point", False):
-            flow = CellPointFlow(a.case)
-        else:
-            flow = Flow(a.case, getattr(a, "cell_cache_size", DEFAULT_CELL_CACHE_SIZE))
+    seeds = None
+    if not a.patch:
+        with a.seeds.open() as f:
+            seeds = np.array([[float(r[k]) for k in ("x", "y", "z")] for r in csv.DictReader(f)])
+        if not len(seeds) or not np.isfinite(seeds).all():
+            raise ValueError("Provide finite x,y,z seed coordinates")
+    if flow is not None:
+        return _track(a, flow, patches, boundaries, observer, seeds)
+    if getattr(a, "cell_point", False):
+        flow = CellPointFlow(a.case)
+    else:
+        count = a.count if a.patch else len(seeds)
+        workers, cache = sampling_plan(count, getattr(a, "workers", 0), getattr(a, "cell_cache_size", 0))
+        flow = Flow(a.case, cache, workers)
+    with closing(flow):
+        return _track(a, flow, patches, boundaries, observer, seeds)
+
+
+def _track(a, flow, patches, boundaries, observer, seeds):
     default_start = 0. if getattr(flow, "steady", False) else float(flow.times[0])
     t = default_start if a.start is None else a.start
     if not all(map(math.isfinite, [a.dt, t, a.end, a.tau, *a.gravity])) or a.dt <= 0 or a.tau < 0 or a.end <= t:
@@ -810,14 +837,8 @@ def run(a, *, flow=None, patches=None, boundaries=None, observer=None):
         boundaries = Boundaries(patches, walls | wall_names(a.case), outlets,
                                 getattr(a, "wall_interaction", "rebound"))
     if a.patch:
-        xyz = sample_surface(patches[a.patch], a.count, np.random.default_rng(a.seed))
-    else:
-        with a.seeds.open() as f:
-            rows = list(csv.DictReader(f))
-        xyz = np.array([[float(r[k]) for k in ("x", "y", "z")] for r in rows])
-        if not rows or not np.isfinite(xyz).all():
-            raise ValueError("Provide finite x,y,z seed coordinates")
-    seeds = xyz
+        sample = getattr(a, "inlet_sampler", sample_surface)
+        seeds = sample(patches[a.patch], a.count, np.random.default_rng(a.seed))
     start = t
     duration = a.injection_duration
     if not math.isfinite(duration) or duration < 0 or duration > a.end-start + math.ulp(a.end):
@@ -977,8 +998,10 @@ if __name__ == "__main__":
     parser.add_argument("seeds", nargs="?", type=Path, help="CSV with x,y,z columns")
     parser.add_argument("output", type=Path, help="trajectory file (.csv, .vtk or .vtp), or flow CSV with --flow-only")
     parser.add_argument("--start", type=float)
-    parser.add_argument("--cell-cache-size", type=int, default=DEFAULT_CELL_CACHE_SIZE, metavar="N",
-                        help="maximum cached cell geometries for the default VTK sampler (default: %(default)s)")
+    parser.add_argument("--workers", type=int, metavar="N",
+                        help="VTK sampling processes including the tracker (1-16, default: automatic)")
+    parser.add_argument("--cell-cache-size", type=int, metavar="N",
+                        help="total cached cell geometries across VTK processes (default: automatic)")
     parser.add_argument("--cell-point", action="store_true",
                         help="use the v2606 exportCellPoint data in the case instead of VTK nodal U")
     parser.add_argument("--parcel-tracking", action="store_true",
@@ -1012,8 +1035,14 @@ if __name__ == "__main__":
     parser.add_argument("--flow-csv", type=Path, help="new CSV for injected and outlet particle rates")
     parser.add_argument("--flow-interval", type=float, help="flow averaging interval in seconds (default: dt)")
     args = parser.parse_args()
-    if args.cell_cache_size < 1:
+    if args.cell_cache_size is not None and args.cell_cache_size < 1:
         parser.error("--cell-cache-size must be positive")
+    if args.workers is not None and not 1 <= args.workers <= 16:
+        parser.error("--workers must be between 1 and 16")
+    if args.workers and (args.cell_point or args.parcel_tracking):
+        parser.error("--workers is only available with the default VTK sampler")
+    args.workers = args.workers or 0
+    args.cell_cache_size = args.cell_cache_size or 0
     if args.parcel_tracking:
         if args.diameter is None or getattr(args, "drag_model", "sphereDrag") != "sphereDrag":
             parser.error("--parcel-tracking requires --diameter and sphereDrag")

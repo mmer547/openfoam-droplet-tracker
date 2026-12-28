@@ -11,6 +11,7 @@ import numpy as np
 from droplet_app import Jobs, case_info
 from droplet_results import calculate, injection_groups, prepare, read_result
 from gas_properties import gas_properties
+from parallel_sampling import capacity, sampling_plan
 from test_parcel_tracking import two_boxes
 from track_particles import CellPointFlow, Flow, sample_surface
 
@@ -97,6 +98,63 @@ class DropletResultsTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.config = config(make_case(self.folder/"case"))
+
+    def test_sampling_settings_and_total_cache_limit(self):
+        self.assertEqual(sampling_plan(20), (1, 1024))
+        self.assertEqual(sampling_plan(8, 4), (1, 1024))
+        with patch("parallel_sampling.os.cpu_count", return_value=32):
+            self.assertEqual(sampling_plan(764), (1, 8192))
+            self.assertEqual(sampling_plan(2048), (2, 8192))
+            self.assertEqual(sampling_plan(10000), (4, 8192))
+        self.assertEqual(sampling_plan(1000, 8, 3), (3, 3))
+        self.assertEqual([capacity(11, 4, rank) for rank in range(4)], [3, 3, 3, 2])
+        for key, invalid in (("workers", [-1, 17, 1.5, True, None]),
+                             ("cell_cache_size", [-1, .5, True, "1024", None])):
+            for value in invalid:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    prepare(dict(self.config, **{key: value}))
+        settings = dict(self.config, inlet_interaction="escape", workers=4, cell_cache_size=2048)
+        Jobs(self.folder).defaults({"settings": settings})
+        saved = Jobs(self.folder).defaults({})
+        self.assertEqual((saved["workers"], saved["cell_cache_size"]), (4, 2048))
+
+    def test_parallel_matches_serial_including_deposits_and_transient_fields(self):
+        case = self.folder/"case"
+        (case/"2").mkdir()
+        (case/"2/U").write_text((case/"0/U").read_text().replace("(1 0 0)", "(2 0 0)"))
+        for t in (0, 2):
+            scalar(case/str(t), "rho", 1+t, 2+t)
+        c = dict(self.config, interval=.1, duration=.2, velocity=[1., 0., -3.],
+                 rows=[dict(diameter=2000, count=83), dict(diameter=20, count=55)])
+        serial = self.folder/"serial.drops"
+        parallel = self.folder/"parallel.drops"
+        reference = calculate(dict(c, workers=1, cell_cache_size=1024), serial)
+        result = calculate(dict(c, workers=2, cell_cache_size=3), parallel)
+        self.assertEqual((result["workers_used"], result["cache_used"]), (2, 3))
+        self.assertGreater(result["groups"][0]["inventory"][-1][2], 0)
+        self.assertGreater(sum(result["groups"][1]["inventory"][-1][5:7]), 0)
+        self.assertEqual(result["groups"], reference["groups"])
+        self.assertEqual(result["times"], reference["times"])
+        for key in ("particles", "trails"):
+            self.assertEqual(read_result(parallel, key), read_result(serial, key))
+        for frame in range(len(result["times"])):
+            self.assertEqual(read_result(parallel, "points", frame), read_result(serial, "points", frame))
+
+    def test_parallel_mixed_validity_and_worker_cleanup(self):
+        marker = Path(self.config["case"])
+        xyz = np.array([[.4, .8, .2], [.5, .5, .5], [.4, .2, .4], [1.1, .1, .1]]*9)
+        expected = Flow(marker).sample(0., xyz)
+        flow = Flow(marker, cell_cache_size=2, workers=2)
+        try:
+            for points_in, order in ((xyz, slice(None)), (xyz[::-1], slice(None, None, -1))):
+                values, valid = flow.sample(0., points_in)
+                np.testing.assert_array_equal(values, expected[0][order])
+                np.testing.assert_array_equal(valid, expected[1][order])
+            child, = flow.sampler.children
+            self.assertIsNone(child.poll())
+        finally:
+            flow.close()
+        self.assertIsNotNone(child.poll())
 
     def test_defaults_survive_restart_without_case_or_flow(self):
         folder = self.folder/"results"

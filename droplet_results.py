@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from gas_properties import gas_properties
+from parallel_sampling import sampling_plan
 
 DEPOSITS = -1
 PARTICLES = -2
@@ -34,8 +35,15 @@ def resolve_gas(config, properties):
     return dict(config, gas=gas, nu=nu, mu=mu, gas_properties=properties)
 
 
+def sampling_settings(config, groups):
+    count = max((g["count"] for g in groups), default=0)
+    plan = sampling_plan(count, config.get("workers", 0), config.get("cell_cache_size", 0))
+    return plan if config["engine"] == "vtk" else (1, 0)
+
+
 def prepare(config, *, for_defaults=False):
     groups = injection_groups(config, for_defaults=for_defaults)
+    sampling_settings(config, groups)
     if config["wall"] not in ("stick", "rebound") or config["engine"] not in ("vtk", "cell", "parcel"):
         raise ValueError("壁条件または追跡方法が不正です。")
     inlet_interaction = config.get("inlet_interaction", "escape")
@@ -248,7 +256,8 @@ def calculate(config, path, progress=lambda group, t: None):
     groups = prepare(config)
     if config.get("track_all"):
         config["rows"] = [dict(r, count=g["count"]) for r, g in zip(config["rows"], groups)]
-    flow = (Flow if config["engine"] == "vtk" else CellPointFlow)(marker)
+    workers, cache = sampling_settings(config, groups)
+    flow = Flow(marker, cache, workers) if config["engine"] == "vtk" else CellPointFlow(marker)
     flow.enable_gas_fields(properties)
     patches = flow.boundary_surfaces()
     outlets = config["outlets"]
@@ -272,6 +281,7 @@ def calculate(config, path, progress=lambda group, t: None):
     frames = math.ceil(((end-start)/dt-1e-9)/stride)
     times = [start+i*stride*dt for i in range(1, frames)] + [end]
     summary = dict(config, groups=groups, times=times, stride=stride, walls=sorted(walls),
+                   workers_used=workers, cache_used=cache,
                    flow_times=flow.times.tolist(), steady=getattr(flow, "steady", False),
                    patches=boundaries.names, case=str(marker),
                    bounds=boundaries.locator.GetDataSet().GetBounds(), version=2)
@@ -302,6 +312,7 @@ def calculate(config, path, progress=lambda group, t: None):
         db.commit()
         return summary
     finally:
+        flow.close()
         db.close()
 
 
