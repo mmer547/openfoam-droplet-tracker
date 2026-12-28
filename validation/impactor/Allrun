@@ -1,0 +1,39 @@
+#!/bin/bash
+# Run from the repository root, e.g. bash validation/impactor/Allrun 0.5 impactor-U05
+source /usr/lib/openfoam/openfoam2606/etc/bashrc
+set -eo pipefail
+case "$WM_PROJECT_VERSION" in v2606|2606) ;; *) exit 1 ;; esac
+case "$1" in 0.25|0.5|1.0) ;; *) echo "Expected speed 0.25, 0.5 or 1.0 (m/s)"; exit 1 ;; esac
+[[ $2 =~ ^[a-zA-Z0-9_-]+$ ]] || { echo "Specify a new case name"; exit 1; }
+mkdir -p droplet-results
+dest="droplet-results/$2"
+mkdir "$dest"
+cp -r validation/impactor/{0,constant,system} "$dest/"
+cd "$dest"
+run() {
+    echo "$PWD: running $1"
+    "$@" > "log.$1" 2>&1 || { tail -n 40 "log.$1"; exit 1; }
+}
+run foamDictionary 0/U -entry boundaryField.inlet.value -set "uniform ($1 0 0)"
+if [[ $1 == 1.0 ]]; then
+    # More under-relaxation for the faster jet.
+    foamDictionary system/fvSolution -entry relaxationFactors.fields.p -set 0.15
+    foamDictionary system/fvSolution -entry relaxationFactors.equations.U -set 0.35
+fi
+run blockMesh
+run checkMesh
+grep -q 'Mesh OK\.' log.checkMesh || { tail -n 35 log.checkMesh; exit 1; }
+run simpleFoam
+if [[ $1 == 1.0 ]]; then
+    for limit in 5500 10000; do
+        if grep -q 'solution converged' log.simpleFoam; then break; fi
+        grep -q '^End' log.simpleFoam
+        foamDictionary system/controlDict -entry startFrom -set latestTime
+        foamDictionary system/controlDict -entry endTime -set "$limit"
+        simpleFoam >> log.simpleFoam 2>&1
+    done
+fi
+tail -n 15 log.simpleFoam
+grep -q 'solution converged' log.simpleFoam || { echo "No SIMPLE convergence"; exit 1; }
+grep -q '^End' log.simpleFoam
+touch impactor.foam
