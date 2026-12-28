@@ -33,8 +33,9 @@ Windows では [start_droplet.cmd](start_droplet.cmd) からも起動できま�
 
 | 目的 | 参照先 |
 |---|---|
+| 液滴に働く力、粒径と沈降速度の関係、時間積分、壁面接触を理解する | [液滴の物理モデルと数値解法](docs/physics.md) |
 | 投入条件、ガス物性、壁面処理、収支の読み方を確認する | [画面の使い方](docs/gui.md) |
-| コマンドラインで追跡し、CSV や VTK ファイルを出力する | [コマンドラインと計算モデル](docs/cli.md) |
+| コマンドラインで追跡し、CSV や VTK ファイルを出力する | [コマンドラインの使い方](docs/cli.md) |
 | cellPoint 補間とセル面追跡に必要なデータを出力する | [OpenFOAM の事前処理](docs/cli.md#openfoam-の事前処理) |
 | アプリを起動する | [GUI](droplet_app.py)・[コマンドライン](track_particles.py) |
 | 気体物性、壁面処理、並列計算、結果の保存と読み込みの実装を確認する | [droplet_tracker/](droplet_tracker/) |
