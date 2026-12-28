@@ -1,0 +1,43 @@
+#!/bin/bash
+# Run from the repository root. Reuse only the mesh and dictionaries.
+source /usr/lib/openfoam/openfoam2606/etc/bashrc
+set -eo pipefail
+case "$WM_PROJECT_VERSION" in
+    v2606|2606) ;;
+    *) echo "OpenFOAM v2606 required"; exit 1 ;;
+esac
+src=droplet-results/cyclone
+dest=droplet-results/${1:-cyclone-speed}
+mkdir "$dest"
+solve() (
+    speed=$1
+    caseDir=$dest/U$speed
+    mkdir "$caseDir"
+    cp -r "$src"/{0,constant,system} "$caseDir/"
+    cd "$caseDir"
+    # Preserve inlet turbulence intensity and length scale.
+    k=$(awk -v u="$speed" 'BEGIN {print (u/10)^2}')
+    omega=$(awk -v u="$speed" 'BEGIN {printf "%.10g",91.2870929*u/10}')
+    sed -i "s/(-10 0 0)/(-$speed 0 0)/" 0/U
+    sed -i "s/uniform 1;/uniform $k;/" 0/k
+    sed -i "s/uniform 91.2870929;/uniform $omega;/" 0/omega
+    sed -i 's/linearUpwind grad(U)/upwind/' system/fvSchemes
+    grep -Fq "(-$speed 0 0)" 0/U
+    grep -Fq "uniform $k;" 0/k
+    grep -Fq "uniform $omega;" 0/omega
+    checkMesh > log.checkMesh 2>&1
+    grep -q 'Mesh OK\.' log.checkMesh
+    echo "Starting $caseDir"
+    simpleFoam > log.simpleFoam 2>&1
+    grep -q '^End' log.simpleFoam
+    touch cyclone.foam
+    echo "Finished $caseDir"
+)
+pids=()
+for speed in 5 10 20; do
+    solve "$speed" &
+    pids+=("$!")
+done
+status=0
+for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+exit "$status"
