@@ -1,9 +1,8 @@
 // Inventory only. Opening this view never needs a position frame or a flow field.
 (() => {
     const labels = ["累積投入", "空間内浮遊", "壁面付着", "その他境界", "追跡不能"];
-    const colors = ["#40536c", "#166bc3", "#cc6817", "#6a788a", "#b32240",
-                    "#008372", "#7952ad", "#ae3c80", "#847007", "#0188b3"];
-    const color = i => colors[i] || `hsl(${(i * 137.508) % 360} 60% 38%)`;
+    const colors = ["series", "air", "wall", "other", "lost", "exit1", "exit2", "exit3", "exit4", "exit5"];
+    const color = i => colors[i] ? `var(--${colors[i]})` : `hsl(${(i * 137.508) % 360} 60% var(--lightness))`;
     const escape = text => String(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
                                       .replaceAll(">", "&gt;").replaceAll('"', "&quot;");
     const decimal = new Intl.NumberFormat("ja-JP", { maximumSignificantDigits: 7 });
@@ -37,53 +36,6 @@
 
     window.createAnalysis = container => {
         container.innerHTML = `
-          <style>
-            .da {color:#17202d;font-size:14px;font-variant-numeric:tabular-nums;min-width:0;container-type:inline-size}
-            .da .da-line {display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
-            .da .da-controls {justify-content:space-between}
-            .da .da-tabs {display:flex;gap:3px;flex-wrap:wrap}
-            .da .da-tabs button {color:#44566d;background:#f2f5f9;border:1px solid transparent;padding:0 12px;font:inherit}
-            .da .da-tabs [aria-pressed=true] {background:#0067c5;color:white;font-weight:600}
-            .da button {cursor:pointer}
-            .da button:focus-visible {outline:2px solid #0067c5;outline-offset:2px}
-            .da .da-note,.da .da-scale {color:#566476;font-size:13px}
-            .da .da-kpi {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:16px 0 8px;gap:12px}
-            .da .da-kpi>div {padding-left:12px;border-left:3px solid var(--c);color:#40536c}
-            .da .da-kpi strong {display:block;font-size:clamp(18px,2.2cqw,26px);line-height:1.45;color:#17202d;overflow-wrap:anywhere}
-            .da .da-legend {margin:14px 0;gap:6px 16px;font-size:13px;overflow-wrap:anywhere}
-            .da .da-key {display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--c);margin-right:6px}
-            .da .da-warning {color:#a32318;font-weight:600}
-            .da .da-plots {display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:24px;margin:0 0 18px}
-            .da .da-title {font-size:16px;font-weight:650;margin:0 0 10px}
-            .da .da-title small {font-size:13px;font-weight:400;color:#566476;margin-left:8px}
-            .da .da-bars {max-height:222px;overflow:auto;display:grid;gap:6px}
-            .da .da-bar {display:grid;grid-template-columns:86px 1fr;align-items:center;gap:10px}
-            .da .da-bar button,.da th button {color:#005da9;border:none;background:none;height:auto;text-align:right;padding:4px;font:inherit;overflow-wrap:anywhere}
-            .da .da-bar button:focus-visible {outline-offset:-2px}
-            .da .da-bar [aria-pressed=true],.da tr.da-picked {background:#e5f1ff;font-weight:650}
-            .da .da-bar button:hover,.da th button:hover {text-decoration:underline}
-            .da .da-track {display:flex;background:#f1f4f8;height:20px;border-radius:3px;overflow:hidden}
-            .da .da-track span {background:var(--c)}
-            .da .da-track span:hover {outline:2px solid #17202d;outline-offset:-2px}
-            .da .da-scale {margin:6px 0 0 96px;display:flex;justify-content:space-between}
-            .da .da-chart {position:relative}
-            .da .da-chart svg {display:block;width:100%;height:220px;font:12px system-ui;overflow:visible}
-            .da .da-tip {position:absolute;pointer-events:none;top:0;max-width:80%;background:white;padding:8px 12px;border:1px solid #b6c2d1;box-shadow:0 2px 8px #17202d20;border-radius:5px;line-height:1.7;font-size:13px;overflow-wrap:anywhere;z-index:2}
-            .da .da-scroll {overflow:auto;max-height:400px}
-            .da table {width:100%;border-collapse:separate;border-spacing:0;font-size:14px;white-space:nowrap}
-            .da th,.da td {text-align:right;padding:8px 12px;border-bottom:1px solid #dce2ea}
-            .da thead th {position:sticky;top:0;background:#f2f5f9;color:#40536c;font-weight:600;z-index:1}
-            .da tr>th:first-child {position:sticky;left:0;background:#f2f5f9}
-            .da tr.da-picked th {background:#d6eaff}
-            .da thead tr>th:first-child {z-index:2}
-            .da tbody tr {cursor:pointer}
-            .da tbody tr:hover {background:#edf5ff}
-            .da tfoot {font-weight:650;background:#f5f7fa;cursor:pointer}
-            @container (max-width:820px) {
-                .da .da-plots {grid-template-columns:minmax(0,1fr)}
-                .da .da-kpi {grid-template-columns:repeat(2,minmax(0,1fr))}
-            }
-          </style>
           <div class="da">
             <div class="da-line da-controls">
               <div class="da-tabs" role="group" aria-label="表示量">
@@ -123,6 +75,7 @@
         const normalize = values => percent() ? values.map(n => values[0] ? 100 * n / values[0] : NaN) : values;
         const selected = () => group < 0 ? "全粒径" : summary.groups[group].diameter_um + " µm";
         const key = i => `<span class="da-key" style="--c:${color(i)}"></span>${names[i]}`;
+        const dash = j => ["none", "7 3", "2 3", "9 3 2 3"][order.indexOf(j) % 4];
         const total = (groups, index) => {
             const result = Array(names.length).fill(0);
             for (const g of groups) {
@@ -140,7 +93,8 @@
             const groups = group < 0 ? summary.groups : [summary.groups[group]];
             series = summary.times.map((_, i) => total(groups, i));
             barMax = percent() ? 100 : Math.max(...summary.groups.map(g => g.count * scale(g)));
-            $(".da-legend").innerHTML = order.map(j => `<span>${key(j)}</span>`).join("");
+            $(".da-legend").innerHTML = order.map(j =>
+                `<span><svg width="28" height="12" aria-hidden="true"><path d="M0,6H28" stroke="${color(j)}" stroke-width="3" stroke-dasharray="${dash(j)}"/></svg>${names[j]}</span>`).join("");
             $(".da-series-title").innerHTML = `時間変化 [${symbol}]<small>${escape(selected())}</small>`;
             drawTrend();
         }
@@ -152,24 +106,32 @@
             const high = percent() ? 100 : series[last][0] || 1;
             const tick = v => format(Number(v.toPrecision(4)));
             const yticks = Array.from({length: 5}, (_, i) => high * i / 4);
-            const left = 12 + Math.max(...yticks.map(v => tick(v).length)) * 7.6;
-            const right = w - Math.max(30, 4 * tick(times[last]).length);
+            const ruler = document.createElement("canvas").getContext("2d");
+            const style = getComputedStyle(graph);
+            const em = parseFloat(style.fontSize);
+            ruler.font = style.fontSize + " " + style.fontFamily;
+            const width = v => ruler.measureText(tick(v)).width;
+            const left = Math.max(12 + Math.max(...yticks.map(width)), width(times[0])/2 + 4);
+            const right = w - Math.max(12, width(times[last])/2 + 4);
             const span = times[last] - times[0] || 1;
             toX = i => left + (right - left) * (times[i] - times[0]) / span;
             toY = v => bottom - v * (bottom - top) / high;
             const svg = [];
             for (const v of yticks) {
-                svg.push(`<path d="M${left},${toY(v)}H${right}" stroke="#dce2ea"/>
-                    <text fill="#566476" x="${left-7}" y="${toY(v)+4}" text-anchor="end">${tick(v)}</text>`);
+                svg.push(`<path d="M${left},${toY(v)}H${right}" stroke="var(--line)"/>
+                    <text fill="var(--sub)" x="${left-7}" y="${toY(v)+4}" text-anchor="end">${tick(v)}</text>`);
             }
             // A short final interval can otherwise place the last two labels on top of each other.
             const ticks = Math.min(last, Math.max(1, Math.floor((right-left)/84)));
+            let labelEnd = -Infinity;
             for (let j = 0; j <= ticks; j++) {
                 const i = ticks ? Math.round(last*j/ticks) : 0;
-                if (i && i !== last && right-toX(i) < 72) continue;
-                svg.push(`<text fill="#566476" x="${toX(i)}" y="200" text-anchor="middle">${tick(times[i])}</text>`);
+                const half = width(times[i])/2;
+                if (toX(i)-half < labelEnd || (i && i !== last && right-toX(i) < half+width(times[last])/2+8)) continue;
+                labelEnd = toX(i)+half+8;
+                svg.push(`<text fill="var(--sub)" x="${toX(i)}" y="${bottom+em+4}" text-anchor="middle">${tick(times[i])}</text>`);
             }
-            svg.push(`<text x="${(left+right)/2}" y="218" text-anchor="middle" fill="#566476">時刻 [s]</text>`);
+            svg.push(`<text x="${(left+right)/2}" y="${bottom+2*em+8}" text-anchor="middle" fill="var(--sub)">時刻 [s]</text>`);
             for (const j of order) {
                 if (!series.some(row => row[j] > 0)) continue;
                 let path = "", move = true;
@@ -178,8 +140,7 @@
                     path += (move ? "M" : "L") + toX(i).toFixed(2) + "," + toY(row[j]).toFixed(2);
                     move = false;
                 });
-                const dash = ["none", "7 3", "2 3", "9 3 2 3"][order.indexOf(j) % 4];
-                svg.push(`<path fill="none" d="${path}" stroke="${color(j)}" stroke-width="2.4" stroke-dasharray="${dash}">
+                svg.push(`<path fill="none" d="${path}" stroke="${color(j)}" stroke-width="2.4" stroke-dasharray="${dash(j)}">
                      <title>${names[j]}</title></path>`);
             }
             graph.innerHTML = svg.join("") + '<g class="da-marker"></g>';
@@ -190,9 +151,9 @@
             const marker = $(".da-marker");
             if (!marker) return;
             const x = toX(index);
-            marker.innerHTML = `<path d="M${x},8V182" stroke="#40536c" stroke-dasharray="3 3"/>` +
+            marker.innerHTML = `<path d="M${x},8V182" stroke="var(--series)" stroke-dasharray="3 3"/>` +
                 order.filter(j => series[index][j] > 0).map(j =>
-                    `<circle cx="${x}" cy="${toY(series[index][j])}" r="3.7" stroke="white" fill="${color(j)}"/>`).join("");
+                    `<circle cx="${x}" cy="${toY(series[index][j])}" r="3.7" stroke="var(--panel)" fill="${color(j)}"/>`).join("");
         }
         graph.onpointermove = e => {
             if (!series || !toX) return;
@@ -214,12 +175,19 @@
 
         function drawFrame() {
             tip.hidden = true;
+            const focus = document.activeElement;
+            const activeGroup = focus?.dataset.group;
+            const source = focus?.closest(".da-bars") || focus?.closest("table");
             moveCursor(frame);
             const row = series[frame], groups = summary.groups;
             const time = format(summary.times[frame]) + " s";
             const exits = row.slice(5, 5+summary.outlets.length).reduce((sum, n) => sum+n, 0);
-            const metrics = [[labels[0], row[0], 0], ["全出口の累積流出", exits, 5],
+            const metrics = [[labels[0], row[0], 0], ["全出口の累積流出", exits, summary.outlets.length === 1 ? 5 : 0],
                              [labels[1], row[1], 1], [labels[2], row[2], 2]];
+            if (summary.version >= 2) {
+                const inlet = 5 + summary.outlets.length;
+                metrics.push([names[inlet], row[inlet], inlet]);
+            }
             $(".da-kpi").innerHTML = metrics.map(([label, value, index]) =>
                 `<div style="--c:${color(index)}">${label} [${symbol}]<strong>${format(value)}</strong></div>`).join("");
             const tracked = groups.reduce((s, g, i) => s + (group < 0 || group === i ? g.inventory[frame][0] : 0), 0);
@@ -231,7 +199,7 @@
                     " 旧形式の結果では入口からの流出は「その他境界」に含まれます。");
             $(".da-warning").textContent = row[4] > 0
                 ? "追跡不能の粒子があります。出口通過、浮遊、付着のいずれにも含めていません。" : "";
-            $(".da-bar-title").innerHTML = `粒径別の内訳 [${symbol}]<small>${time}</small>`;
+            $(".da-bar-title").innerHTML = `粒径別の内訳 [${symbol}]<small>${time}　全粒径</small>`;
             $(".da-table-title").innerHTML = `粒径別の収支 [${symbol}]<small>${time}　行を選択すると上の合計値と時間変化が切り替わります。</small>`;
             const button = (i, text) => `<button data-group="${i}" aria-pressed="${i===group}">${text}</button>`;
             const rows = groups.map(g => total([g], frame));
@@ -251,6 +219,7 @@
             $("table").innerHTML = `<thead><tr><th scope="col">粒径 [µm]</th>
                 ${columns.map(j => `<th scope="col">${j ? key(j) : labels[0]}</th>`).join("")}</tr></thead>
                 <tbody>${rows.map(tableRow).join("")}</tbody><tfoot>${tableRow(total(groups,frame),-1)}</tfoot>`;
+            if (source && activeGroup) source.querySelector(`button[data-group="${activeGroup}"]`)?.focus({preventScroll:true});
         }
 
         $(".da-csv").onclick = () => download(summary);

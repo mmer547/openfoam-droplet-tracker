@@ -119,6 +119,21 @@ class Jobs:
             pending.write_text(body, encoding="utf-8")
             pending.replace(path)
 
+    def theme(self, data):
+        path = self.folder/"theme.json"
+        modes = ("auto", "light", "dark")
+        with self.lock:
+            if "theme" not in data:
+                try:
+                    saved = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    return "dark"
+                return saved if saved in modes else "dark"
+            if data["theme"] not in modes:
+                raise ValueError("配色を選択してください。")
+            self._save_json(path, data["theme"])
+            return data["theme"]
+
     def defaults(self, data):
         path = self.folder/"defaults.json"
         with self.lock:
@@ -226,7 +241,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         file = WEB/path[1:]
         mime = {".html":"text/html", ".js":"text/javascript", ".css":"text/css"}[file.suffix]
-        self.send_data(file.read_bytes(), mime+"; charset=utf-8")
+        body = file.read_bytes()
+        if path == "/index.html":
+            # Apply the saved palette on first paint, even when the server port changes.
+            theme = self.server.jobs.theme({})
+            body = body.replace(b'data-theme="dark"', f'data-theme="{theme}"'.encode("ascii"), 1)
+        self.send_data(body, mime+"; charset=utf-8")
 
     def do_POST(self):
         if (self.headers.get("Host") != self.server.host or
@@ -253,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
             return injection_groups(dict(data, track_all=True))
         if self.path == "/defaults":
             return jobs.defaults(data)
+        if self.path == "/theme":
+            return jobs.theme(data)
         if self.path == "/list":
             return dict(folder=str(jobs.folder), results=sorted(
                 (p.name for p in jobs.folder.glob("*.drops") if p.is_file()), reverse=True))

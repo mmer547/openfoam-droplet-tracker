@@ -11,10 +11,30 @@ const analysis = createAnalysis($("analysis"));
 const viewer = createViewer($("viewer"),group=>api("trails",{name:current,group}));
 let tab = "setup", current = "", summary, geometry, renderId = 0, checkedCase = "", pollTimer;
 let gasProperties = {};
+const darkOS = matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() {
+    const theme = $("theme").value;
+    document.documentElement.dataset.theme = theme==="auto" ? (darkOS.matches ? "dark" : "light") : theme;
+    viewer.resize();
+}
+$("theme").value=document.documentElement.dataset.theme || "dark";
+let themeSave=Promise.resolve();
+$("theme").onchange=()=>{
+    applyTheme();
+    const theme=$("theme").value;
+    themeSave=themeSave.then(()=>api("theme",{theme})).catch(exc=>{
+        if ($("theme").value===theme) error("配色を保存できませんでした。"+exc.message);
+    });
+};
+darkOS.addEventListener("change",applyTheme);
+applyTheme();
+if (matchMedia("(max-width: 48rem)").matches) {
+    for (const details of $("inputs").querySelectorAll("details")) details.open=false;
+}
 const numeric = ["rho","gas","mu","start","end","dt","duration","interval","seed"];
 async function api(action, body = {}) {
     const res = await fetch("/"+action, {method:"POST", headers:{"Content-Type":"application/json"},
-                                        body:JSON.stringify(body)});
+                                        body:JSON.stringify(body), keepalive:action==="theme"});
     if (!res.ok) throw Error((await res.json()).error);
     if (action === "particles") return res.blob();
     return action === "points" || action === "trails" ? new Float64Array(await res.arrayBuffer()) : res.json();
@@ -84,12 +104,6 @@ function previewGas() {
 }
 const coefficients=["restitution","damping"];
 for(const id of coefficients) $(id+"Range").oninput=()=>{ $(id).value=$(id+"Range").value; };
-$("cycloneWalls").onclick=()=>{
-    $("wall").value=$("inletInteraction").value="rebound";
-    $("restitution").value=.97;
-    $("damping").value=.09;
-    previewWall();
-};
 function previewWall() {
     const wall=$("wall").value==="rebound", inlet=$("inletInteraction").value==="rebound";
     const hidden=!wall && !inlet;
@@ -148,6 +162,7 @@ function preview() {
     for (const field of document.querySelectorAll("#rho,#gas,#mu,#dt,#interval,#amount,.entry td:first-child input")) {
         field.setCustomValidity(field.valueAsNumber<=0 ? "0 より大きな値を指定してください。" : "");
     }
+    for (const field of $("inputs").querySelectorAll("[aria-invalid=true]")) fieldError(field);
     $("schedule").textContent = span>0 && Number.isFinite(step) && step>0 && number("interval")>0 && duration>=0 && $("duration").validity.valid ? "投入終了 "+fmt(number("start")+number("duration"))+
         " s　／　"+fmt(step)+" s ごとに保存（最終時刻を含む）" : "時刻と保存間隔を確認してください。";
 }
@@ -221,7 +236,35 @@ async function previewInjection(data) {
             (n>=100000 ? "\n全滴の追跡には多くのメモリと保存容量が必要です。" : "");
     }
 }
+function caseState(message) {
+    $("caseName").textContent=checkedCase ? checkedCase.split(/[\\/]/).slice(-2).join("/") : $("case").value.trim() ? "境界・物性を取得してください" : "ケースを選択";
+    $("caseState").classList.toggle("ready",!!checkedCase);
+    $("caseState").textContent=message;
+}
+function fieldError(field) {
+    const existing=field.nextElementSibling;
+    if (existing?.classList.contains("field-error")) existing.remove();
+    field.removeAttribute("aria-invalid");
+    if (!field.willValidate || field.validity.valid) return;
+    const note=document.createElement("span");
+    note.className="field-error";
+    const hint=field.validity.badInput ? "数値を入力してください。例 1.2e-3" :
+        field.validity.valueMissing ? (field.id==="case" ? "「参照」から .foam ファイルを選択してください。" :
+            field.id==="inlet" ? "境界を取得し、入口を選択してください。" : "値を入力してください。") :
+        field.validity.stepMismatch ? "整数を入力してください。" :
+        field.validity.rangeUnderflow ? field.min+" 以上の値を指定してください。" :
+        field.validity.rangeOverflow ? field.max+" 以下の値を指定してください。" : field.validationMessage;
+    note.textContent="⚠ "+hint;
+    field.setAttribute("aria-invalid","true");
+    field.after(note);
+}
+$("setupForm").addEventListener("invalid",e=>{
+    fieldError(e.target);
+    const section=e.target.closest("details");
+    if (section) section.open=true;
+},true);
 function edited() {
+    if (summary) $("stale").hidden=false;
     $("defaultsStatus").textContent="";
     preview();
 }
@@ -241,21 +284,35 @@ function syncOutlets() {
 $("inlet").onchange=syncOutlets;
 function resetCase() {
     checkedCase="";
+    caseState("「参照」から .foam ファイルを開くか、パスを入力して境界・物性を取得します。");
     gasProperties={};
     previewGas();
     $("inlet").replaceChildren(new Option("境界・物性を取得してください",""));
-    $("outlets").textContent="複数選択できます";
+    $("outlets").textContent="境界の取得後に選択できます";
 }
 $("case").addEventListener("input", resetCase);
 async function inspect(saved) {
     const path=$("case").value.trim().replace(/^"|"$/g,"");
-    if (!path) throw Error("ケースの .foam ファイルを指定してください。");
-    const info=await api("case",{case:path});
+    if (!path) { $("case").focus(); throw Error("ケースの .foam ファイルを指定してください。"); }
+    const requested=$("case").value;
+    let info;
+    try {
+        caseState("境界・物性を取得しています…");
+        info=await api("case",{case:path});
+    } catch(exc) {
+        if (requested!==$("case").value) return;
+        resetCase();
+        caseState("⚠ 取得できませんでした。ケースのパスを確認して再試行してください。");
+        throw exc;
+    }
+    if (requested!==$("case").value) return;
     if (!info.gas_properties) {
         resetCase();
         throw Error("物性の自動取得にはアプリの再起動が必要です。起動した端末で Ctrl+C を押し、start_droplet.cmd を開いてください。");
     }
     $("case").value=checkedCase=info.case;
+    caseState("✓ 境界・物性を取得しました。入口と出口を確認してください。");
+    if (summary) $("stale").hidden=!!saved;
     gasProperties=info.gas_properties;
     previewGas();
     const inlet = saved?.inlet || info.patches.find(([p])=>/^inlet/i.test(p))?.[0];
@@ -269,10 +326,13 @@ async function inspect(saved) {
         $("inlet").add(new Option(name+" ("+kind+")",name,false,name===inlet));
     }
     syncOutlets();
+    fieldError($("case"));
+    if ($("inlet").value) fieldError($("inlet"));
+    preview();
 }
 $("choose").onclick=handle(async()=>{
     const {path}=await api("choose");
-    if(path) {resetCase(); $("case").value=path; await inspect();}
+    if(path) { $("case").value=path; resetCase(); edited(); await inspect(); }
 });
 $("inspect").onclick=handle(()=>inspect());
 function vec(id) {
@@ -325,10 +385,12 @@ async function report(j) {
     clearTimeout(pollTimer);
     const running=["running","stopping","saving"].includes(j.state);
     $("inputs").disabled=running;
+    if (j.state==="running" && $("job").dataset.state!=="running") requestAnimationFrame(()=>$("stop").focus());
     $("reuse").disabled=running;
     $("stop").hidden=j.state!=="running";
     $("progress").hidden=!running;
     $("job").hidden=j.state==="idle";
+    $("job").dataset.state=j.state;
     $("logPanel").hidden=!j.log;
     $("log").textContent=j.log||"";
     const elapsed=j.elapsed==null ? "" : "　経過 "+Math.floor(j.elapsed)+" 秒";
@@ -346,9 +408,9 @@ async function report(j) {
         await historyList();
         await openResult(j.name);
     } else if(j.state==="failed") {
-        $("status").textContent="計算失敗";
+        $("status").textContent="⚠ 計算失敗　ログと投入条件を確認して再試行してください。";
         error(j.error || "計算処理が停止しました。ログを確認してください。");
-    } else if(j.state==="cancelled") $("status").textContent="計算を中断しました。結果は保存されていません。";
+    } else if(j.state==="cancelled") $("status").textContent="■ 計算を中断しました。結果は保存されていません。";
 }
 async function historyList() {
     const list=await api("list");
@@ -360,7 +422,9 @@ async function openResult(name) {
     pause();
     const s=await api("summary",{name});
     summary=s; geometry=null; current=name;
+    $("stale").hidden=true;
     $("history").value=name;
+    $("history").title=name;
     $("group").replaceChildren(new Option("全粒径","-1"),...s.groups.map((g,i)=>new Option(g.diameter_um+" µm",i)));
     $("time").max=s.times.length-1;
     $("time").value=s.times.length-1;
@@ -398,7 +462,7 @@ async function openResult(name) {
 }
 $("history").onchange=handle(async()=>{
     if($("history").value) await openResult($("history").value);
-    else {current="";summary=null;geometry=null;await show("setup");}
+    else {current="";summary=null;geometry=null;$("history").title="";await show("setup");}
 });
 $("particles").onclick=handle(async()=>{
     const link = document.createElement("a");
@@ -423,6 +487,7 @@ function applySettings(s) {
     $("gravity").value=s.gravity.join(" "); $("velocity").value=s.velocity?.join(" ")||"";
     $("rows").replaceChildren();
     s.rows.forEach(r=>addRow(r.diameter,s.track_all ? 1000 : r.count,r.percent??""));
+    if (summary) $("stale").hidden=false;
     preview();
 }
 $("reuse").onclick=handle(async()=>{
@@ -507,6 +572,7 @@ async function render() {
         viewer.resize();
     }
     $("clock").textContent=fmt(summary.times[frame])+" s";
+    $("time").setAttribute("aria-valuetext",$("clock").textContent);
     if(!playing) return;
     if(frame===summary.times.length-1) return pause();
     // Queue only after this frame has loaded. Never skip a saved state.

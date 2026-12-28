@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="ja" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -14,59 +14,58 @@
   <h1><svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#0067c5"/><path d="M19 5C17 10 10 15 10 21a9 9 0 0 0 18 0C28 15 21 10 19 5Z" stroke="white" stroke-width="2"/><path d="M14 21a5 5 0 0 0 5 5" stroke="#9fe7ff" stroke-width="2" stroke-linecap="round"/><circle cx="8" cy="10" r="2" fill="#9fe7ff"/></svg>液滴追跡</h1>
   <nav aria-label="画面"><button data-tab="setup" aria-current="page">投入条件</button><button data-tab="analysis">粒径別収支</button><button data-tab="viewer">空間分布</button></nav>
   <label class="history">保存結果<select id="history" aria-label="保存結果"><option value="">結果を選択</option></select></label>
+  <label class="theme">配色<select id="theme"><option value="auto">OS に合わせる</option><option value="light">ライト</option><option value="dark" selected>ダーク</option></select></label>
 </div></header>
 <main class="wrap">
   <div id="error" role="alert" hidden></div>
   <div id="job" aria-live="polite" hidden>
     <div class="between"><strong id="status"></strong><button id="stop" hidden>計算を中断</button></div>
     <progress id="progress" max="1" hidden></progress>
-    <details id="logPanel" hidden><summary>計算ログ</summary><pre id="log"></pre></details>
   </div>
   <section id="setup">
     <form id="setupForm">
       <fieldset id="inputs">
-        <div class="panel file">
-          <label for="case">OpenFOAM ケース</label>
-          <input id="case" required placeholder="ケース内の .foam ファイルのパス" autocomplete="off">
-          <button type="button" id="choose">参照…</button>
-          <button type="button" id="inspect">境界・物性を取得</button>
+        <div class="commands between">
+          <div><h2 id="caseName">ケースを選択</h2>
+            <div id="caseState" class="muted" role="status">「参照」から .foam ファイルを開くと、境界とガス物性を取得します。</div>
+          </div>
+          <button type="submit" id="run">追跡計算を開始</button>
         </div>
-        <div class="layout">
-          <div class="panel">
-            <h2>境界と追跡方法</h2>
-            <label>投入入口<select id="inlet" required><option value="">境界・物性を取得してください</option></select></label>
-            <div class="label">流出判定する出口</div>
-            <div id="outlets" class="checklist"><span>複数選択できます</span></div>
-            <label>入口に戻った液滴<select id="inletInteraction"><option value="escape">流出（追跡終了）</option><option value="rebound">反発（追跡継続）</option></select></label>
-            <label>壁面での挙動<select id="wall"><option value="rebound">反発（係数を指定）</option><option value="stick">完全付着</option></select></label>
-            <div id="restitutionBox">
-              <label for="restitution">法線反発係数 e（0 ～ 1）</label>
-              <div class="restitution-controls">
-                <input id="restitutionRange" aria-label="法線反発係数を調整" type="range" min="0" max="1" step="0.01" value="1">
-                <input id="restitution" type="number" min="0" max="1" step="any" required value="1" aria-describedby="wallHelp">
-              </div>
-              <label for="damping">接線減衰係数 μ（0 ～ 1）</label>
-              <div class="restitution-controls">
-                <input id="dampingRange" aria-label="接線減衰係数を調整" type="range" min="0" max="1" step="0.01" value="0">
-                <input id="damping" type="number" min="0" max="1" step="any" required value="0" aria-describedby="wallHelp">
-              </div>
+        <div class="layout panel">
+          <div class="boundary">
+            <h2>ケースと境界</h2>
+            <label for="case">OpenFOAM ケース</label>
+            <div class="file">
+              <input id="case" aria-describedby="caseState" required placeholder=".foam ファイルのパス" autocomplete="off">
+              <button type="button" id="choose">参照…</button>
             </div>
-            <p id="wallHelp" class="muted"></p>
-            <button id="cycloneWalls" type="button" title="壁と入口を反発に設定します。e = 0.97、μ = 0.09">cyclone の反発条件を適用</button>
-            <label>追跡方法<select id="engine"><option value="vtk">通常（VTK 補間）</option><option value="cell">cellPoint 補間</option><option value="parcel">セル面追跡（定常場）</option></select></label>
-            <p id="engineHelp" class="muted"></p>
-            <details open><summary>物性・初期条件</summary>
-              <label>液体密度 [kg/m³]<input id="rho" type="number" step="any" min="0" required placeholder="使用する液体の密度"></label>
-              <label id="gasInput">ガス密度 [kg/m³]（手入力）<input id="gas" type="number" step="any" min="0" required value="1.204"></label>
-              <label id="muInput">ガスの粘性係数 [Pa·s]（手入力）<input id="mu" type="number" step="any" min="0" required value="1.81e-5"></label>
-              <div id="gasInfo" class="muted" aria-live="polite"></div>
-              <label>重力加速度 X Y Z [m/s²]<input id="gravity" required value="0 0 -9.81"></label>
-              <label>初速度 X Y Z [m/s]<input id="velocity" placeholder="空欄で投入点の気流速度"></label>
+            <button type="button" id="inspect">境界・物性を取得</button>
+            <label>投入する入口<select id="inlet" required><option value="">境界・物性を取得してください</option></select></label>
+            <div class="label">出口（複数選択可）</div>
+            <div id="outlets" class="checklist" role="group" aria-label="流出先の出口"><span>境界の取得後に選択できます</span></div>
+            <details open><summary>反発と付着</summary>
+              <label>入口に戻った液滴<select id="inletInteraction"><option value="escape">流出（追跡終了）</option><option value="rebound">反発（追跡継続）</option></select></label>
+              <label>壁面での挙動<select id="wall"><option value="rebound">反発（係数を指定）</option><option value="stick">完全付着</option></select></label>
+              <div id="restitutionBox">
+                <label for="restitution">法線反発係数 e（0 ～ 1）</label>
+                <div class="restitution-controls">
+                  <input id="restitutionRange" aria-label="法線反発係数を調整" type="range" min="0" max="1" step="0.01" value="1">
+                  <input id="restitution" type="number" min="0" max="1" step="any" required value="1" aria-describedby="wallHelp">
+                </div>
+                <label for="damping">接線減衰係数 μ（0 ～ 1）</label>
+                <div class="restitution-controls">
+                  <input id="dampingRange" aria-label="接線減衰係数を調整" type="range" min="0" max="1" step="0.01" value="0">
+                  <input id="damping" type="number" min="0" max="1" step="any" required value="0" aria-describedby="wallHelp">
+                </div>
+              </div>
+              <p id="wallHelp" class="muted"></p>
             </details>
           </div>
-          <div class="panel injection">
+          <div class="injection">
             <h2>液体の投入</h2>
-            <div class="modes">
+            <label class="density">液体密度 [kg/m³]<input id="rho" type="number" step="any" min="0" required placeholder="使用する液体の密度"></label>
+            <div class="label" id="modeLabel">投入量の指定方法</div>
+            <div class="modes" role="group" aria-labelledby="modeLabel">
               <label><input type="radio" name="mode" value="count" checked>実液滴数</label>
               <label><input type="radio" name="mode" value="rate">質量流量</label>
               <label><input type="radio" name="mode" value="mass">総質量</label>
@@ -74,7 +73,7 @@
             <label id="amountBox" hidden><span id="amountText"></span><input id="amount" type="number" step="any" min="0"></label>
             <label id="trackAllBox" hidden><input id="trackAll" type="checkbox">質量から液滴数を計算して全滴を追跡</label>
             <p class="muted" id="weightHelp"></p>
-            <div class="scroll"><table class="entry">
+            <div class="scroll" tabindex="0" aria-label="粒径ごとの投入条件"><table class="entry">
               <thead><tr><th>粒径 [µm]</th><th id="countLabel">液滴数 [個]</th><th class="ratio">質量比 [%]</th><th>投入質量 [mg]</th><th></th></tr></thead>
               <tbody id="rows"></tbody>
             </table></div>
@@ -90,19 +89,32 @@
               <p class="muted" id="rounding" role="status" hidden></p>
             </div>
             <p class="muted">各粒径で同じ入口と投入期間を使用します。投入位置は入口の面積に比例して選びます。</p>
+            <details open><summary>ガス物性・初期条件</summary>
+              <label id="gasInput">ガス密度 [kg/m³]（手入力）<input id="gas" type="number" step="any" min="0" required value="1.204"></label>
+              <label id="muInput">ガスの粘性係数 [Pa·s]（手入力）<input id="mu" type="number" step="any" min="0" required value="1.81e-5"></label>
+              <div id="gasInfo" class="muted" aria-live="polite"></div>
+              <label>重力加速度 X Y Z [m/s²]<input id="gravity" required value="0 0 -9.81"></label>
+              <label>初速度 X Y Z [m/s]<input id="velocity" placeholder="空欄で投入点の気流速度"></label>
+            </details>
           </div>
-          <div class="panel timing">
+          <div class="timing">
             <h2>時間と保存</h2>
             <div class="pair">
               <label>開始 [s]<input id="start" type="number" step="any" required value="0"></label>
               <label>終了 [s]<input id="end" type="number" step="any" required value="1"></label>
             </div>
-            <label>投入時間 [s]<input id="duration" type="number" min="0" step="any" required value="0.5"></label>
-            <p class="muted" id="durationHelp"></p>
+            <div class="duration">
+              <label>投入時間 [s]<input id="duration" type="number" min="0" step="any" required value="0.5"></label>
+              <p class="muted" id="durationHelp"></p>
+            </div>
             <label>時間刻み [s]<input id="dt" type="number" min="0" step="any" required value="0.001"></label>
             <label>位置・収支の保存間隔 [s]<input id="interval" type="number" min="0" step="any" required value="0.05"></label>
             <label>乱数シード<input id="seed" type="number" min="0" required value="42"></label>
             <div id="schedule" class="muted"></div>
+            <details open><summary>追跡方法</summary>
+              <label>補間と追跡<select id="engine"><option value="vtk">通常（VTK 補間）</option><option value="cell">cellPoint 補間</option><option value="parcel">セル面追跡（定常場）</option></select></label>
+              <p id="engineHelp" class="muted"></p>
+            </details>
             <details id="sampling"><summary>並列計算とキャッシュ</summary>
               <label>CPU 並列数<select id="workers">
                 <option value="0">自動</option><option>1</option><option>2</option>
@@ -120,26 +132,26 @@
                 <span class="muted">ケースと入出口名を除く条件を次回起動時に適用します。</span>
               </div>
             </details>
-            <button type="submit" id="run">追跡計算を開始</button>
             <p class="muted">条件と結果の保存先<br><span id="folder"></span></p>
           </div>
         </div>
       </fieldset>
     </form>
   </section>
-  <div id="empty" class="panel" hidden>保存結果を選ぶか、投入条件を設定して計算を開始してください。</div>
+  <div id="empty" class="panel" hidden><h2>結果が選択されていません</h2>「保存結果」から計算済みのデータを選択するか、投入条件を設定して追跡計算を開始してください。</div>
   <section id="results" hidden>
     <div class="panel filters">
-      <div><strong id="title"></strong> <span class="muted" id="condition"></span></div>
+      <div id="stale" role="status" hidden>⚠ 変更前の結果です。「保存時の計算条件」で元の値を確認できます。変更を反映するには追跡計算を開始してください。</div>
+      <div class="result-title"><strong id="title"></strong> <span class="muted" id="condition"></span></div>
       <div class="time">
-        <select id="group" aria-label="粒径"></select>
+        <label>粒径 <select id="group"></select></label>
         <button id="play" type="button" disabled>▶ 再生</button>
         <button id="prev" aria-label="前の保存時刻">‹</button>
         <input type="range" id="time" aria-label="保存時刻" min="0" step="1">
         <button id="next" aria-label="次の保存時刻">›</button>
         <output id="clock" for="time"></output>
       </div>
-      <details><summary>保存時の計算条件・粒子別CSV</summary><div id="params"></div>
+      <details><summary>保存時の計算条件・粒子別 CSV</summary><div id="params"></div>
         <button id="reuse">この条件を投入画面にコピー</button>
         <button id="particles">粒子別の行き先をCSVで保存</button>
       </details>
@@ -148,6 +160,7 @@
     <div id="analysis" class="panel" hidden></div>
     <div id="viewer" class="panel" hidden></div>
   </section>
+  <details id="logPanel" hidden><summary>計算ログ</summary><pre id="log" tabindex="0"></pre></details>
 </main>
 </body>
 </html>

@@ -156,6 +156,26 @@ class DropletResultsTests(unittest.TestCase):
             flow.close()
         self.assertIsNotNone(child.poll())
 
+    def test_theme_survives_restart_and_reset_of_injection_defaults(self):
+        folder = self.folder/"results"
+        jobs = Jobs(folder)
+        self.assertEqual(jobs.theme({}), "dark")
+        for theme in ("dark", "light", "auto"):
+            jobs.theme({"theme": theme})
+            jobs.defaults({"settings": dict(self.config, inlet_interaction="escape")})
+            jobs.defaults({"settings": None})
+            self.assertEqual(Jobs(folder).theme({}), theme)
+
+    def test_invalid_theme_falls_back_to_dark_and_invalid_write_is_rejected(self):
+        jobs = Jobs(self.folder)
+        for body in ('"unknown"', '{'):
+            (self.folder/"theme.json").write_text(body, encoding="utf-8")
+            self.assertEqual(jobs.theme({}), "dark")
+        jobs.theme({"theme": "light"})
+        with self.assertRaises(ValueError):
+            jobs.theme({"theme": "unknown"})
+        self.assertEqual(jobs.theme({}), "light")
+
     def test_defaults_survive_restart_without_case_or_flow(self):
         folder = self.folder/"results"
         jobs = Jobs(folder)

@@ -3,33 +3,6 @@ window.createViewer = function createViewer(container, loadTrails) {
     const root = document.createElement("div");
     root.className = "drop-view";
     root.innerHTML = `
-      <style>
-        .drop-view {font-size:14px; color:#17202d; font-variant-numeric:tabular-nums}
-        .drop-view [hidden] {display:none!important}
-        .drop-view .dv-row,.drop-view label {display:flex; flex-wrap:wrap; align-items:center;
-            gap:8px; margin:0; font:inherit}
-        .drop-view .dv-row {gap:10px 16px; padding:10px 0}
-        .drop-view :is(select,input,button) {width:auto; font:inherit; color:inherit;
-            background:white; padding:5px 9px; min-height:34px; border:1px solid #8696a7; border-radius:5px}
-        .drop-view button:hover {border-color:#0067c5; color:#0067c5; background:#eff7ff}
-        .drop-view :focus-visible {outline:2px solid #0067c5; outline-offset:2px}
-        .drop-view input[type=checkbox] {accent-color:#0067c5; width:16px; height:16px; min-height:0; margin:0}
-        .drop-view input[type=range] {accent-color:#0067c5; max-width:160px; padding:0; border:0}
-        .drop-view .dv-camera {display:flex; gap:5px; flex-wrap:wrap; margin-left:auto}
-        .drop-view .dv-canvas {position:relative; border:1px solid #d2dce6; border-radius:6px;
-            background:#f5f8fc; overflow:hidden}
-        .drop-view canvas {width:100%; height:clamp(380px,57vh,710px); display:block;
-            cursor:grab; touch-action:none; outline-offset:-3px}
-        .drop-view canvas:active {cursor:grabbing}
-        .drop-view .dv-tip {position:absolute; pointer-events:none; white-space:pre-line;
-            background:#16283f; color:white; padding:9px 12px; line-height:1.6; font-size:13px;
-            border-radius:5px; max-width:95%; overflow-wrap:anywhere}
-        .drop-view .dv-info {color:#475a6e; line-height:1.65; font-size:13px}
-        .drop-view .dv-scale {height:12px; width:clamp(100px,20vw,220px);
-            border:1px solid #75869a; border-radius:2px}
-        .drop-view .dv-key {display:inline-flex; align-items:center; gap:6px}
-        .drop-view .dv-key i {width:12px; height:12px; border:1px solid #263947; border-radius:50%}
-      </style>
       <div class="dv-row">
         <label>状態<select data-el="status">
           <option value="both">浮遊・壁面付着</option><option value="air">浮遊</option>
@@ -42,16 +15,6 @@ window.createViewer = function createViewer(container, loadTrails) {
         <label data-el="gridControl" hidden>最長辺の分割数<select data-el="grid">
           <option>10</option><option selected>20</option><option>40</option><option>80</option>
         </select></label>
-        <label>断面<select data-el="slice">
-          <option value="-1">全域</option><option value="0">X 一定</option>
-          <option value="1">Y 一定</option><option value="2">Z 一定</option>
-        </select></label>
-        <label><input type="checkbox" data-el="surface" checked>装置外形</label>
-        <label><input type="checkbox" data-el="trails">粒子の軌跡</label>
-        <label data-el="lengthControl" hidden>表示期間<select data-el="length">
-          <option value="0">最初から</option><option value="10">直近10区間</option>
-          <option value="50">直近50区間</option>
-        </select></label>
         <div class="dv-camera">
           <button type="button" data-el="xy">XY</button>
           <button type="button" data-el="xz">XZ</button>
@@ -61,16 +24,30 @@ window.createViewer = function createViewer(container, loadTrails) {
           <button type="button" data-el="reset">視点を戻す</button>
         </div>
       </div>
-      <div data-el="sliceControls" class="dv-row" hidden>
-        <label>断面位置<input type="range" data-el="position" min="0" max="1000" value="500"></label>
-        <label>厚さ<input type="range" data-el="width" min="1" max="1000" value="100"></label>
-        <span data-el="range"></span>
-      </div>
+      <details>
+        <summary>断面・装置外形・粒子の軌跡</summary>
+        <div class="dv-row">
+          <label>断面<select data-el="slice">
+            <option value="-1">全域</option><option value="0">X 一定</option>
+            <option value="1">Y 一定</option><option value="2">Z 一定</option>
+          </select></label>
+          <label><input type="checkbox" data-el="surface" checked>装置外形</label>
+          <label><input type="checkbox" data-el="trails">粒子の軌跡</label>
+          <label data-el="lengthControl" hidden>表示期間<select data-el="length">
+            <option value="0">最初から</option><option value="10">直近10区間</option>
+            <option value="50">直近50区間</option>
+          </select></label>
+        </div>
+        <div data-el="sliceControls" class="dv-row" hidden>
+          <label>断面位置<input type="range" data-el="position" min="0" max="1000" value="500"></label>
+          <label>厚さ<input type="range" data-el="width" min="1" max="1000" value="100"></label>
+        </div>
+      </details>
+      <div data-el="legend" class="dv-row" aria-label="凡例"></div>
       <div class="dv-canvas">
         <canvas tabindex="0" aria-label="液滴の空間分布。矢印キーで回転、Shiftと矢印キーで移動、＋と−で拡大縮小、Homeで視点を戻します。"></canvas>
         <div class="dv-tip" role="tooltip" hidden></div>
       </div>
-      <div data-el="legend" class="dv-row"></div>
       <div data-el="stats"></div>
       <div data-el="trailInfo" class="dv-info" role="status" hidden></div>
       <div data-el="note" class="dv-info"></div>
@@ -188,13 +165,13 @@ window.createViewer = function createViewer(container, loadTrails) {
         const axis = Number(ui.slice.value);
         ui.sliceControls.hidden = axis < 0;
         ui.gridControl.hidden = !bins;
-        let lo, hi;
+        let lo, hi, range;
         if (axis >= 0) {
             const position = min[axis] + span[axis]*ui.position.value/1000;
             const half = span[axis]*ui.width.value/2000;
             lo = Math.max(min[axis], position-half);
             hi = Math.min(max[axis], position+half);
-            ui.range.textContent = `${format(lo)} m ≤ ${"XYZ"[axis]} ≤ ${format(hi)} m（外形は全域）`;
+            range = `${format(lo)} m ≤ ${"XYZ"[axis]} ≤ ${format(hi)} m${ui.surface.checked ? "（外形は全域）" : ""}`;
             ui.position.setAttribute("aria-valuetext",format(position)+" m");
             ui.width.setAttribute("aria-valuetext",format(2*half)+" m");
         }
@@ -236,13 +213,16 @@ window.createViewer = function createViewer(container, loadTrails) {
         const low = mode === "diameter" ? Math.min(...diameters) : 0;
         const high = mode === "diameter" ? Math.max(...diameters) : bins ? peak : summary.times.at(-1) - summary.start;
         function color(v) {
-            const ratio = low === high ? .5 : clamp((v-low)/(high-low),0,1);
+            // Use the same diameter scale across frames and selections, including trails.
+            const ratio = low === high ? .5 : mode === "diameter" && low > 0
+                ? Math.log(v/low)/Math.log(high/low) : clamp((v-low)/(high-low),0,1);
             return colors[Math.round(256*ratio)];
         }
         trailColors = diameters.map(d => mode === "diameter" ? color(d) : null);
         for (const m of markers) m.color = mode === "diameter" ? trailColors[m.index] : color(m.value);
         ui.legend.replaceChildren();
         if (mode === "diameter") {
+            if (low > 0 && high > low) ui.legend.append("粒径（対数配色）");
             for (const diameter of [...diameters].sort((a,b) => a-b)) {
                 const label = document.createElement("span");
                 label.className = "dv-key";
@@ -251,14 +231,25 @@ window.createViewer = function createViewer(container, loadTrails) {
                 label.append(swatch, diameter+" µm");
                 ui.legend.append(label);
             }
+        } else if (bins && !markers.length) {
+            ui.legend.append("該当する区画がありません");
         } else {
             const scale = document.createElement("span");
             scale.className = "dv-scale";
             scale.style.background = "linear-gradient(90deg,"+stops.map(v => "rgb("+v.join(",")+")").join(",")+")";
             const unit = {count:"個 / 区画", mass:"mg / 区画", age:"s"}[mode];
-            ui.legend.append("0", scale, format(high)+" "+unit+(bins ? "（表示範囲ごとの尺度）" : ""));
+            const ramp = document.createElement("span");
+            ramp.className = "dv-key";
+            ramp.append("0", scale, format(high)+" "+unit);
+            ui.legend.append(ramp);
+            if (bins) ui.legend.append("表示範囲ごとの尺度");
         }
         if (!bins) ui.legend.append("● 浮遊　■ 壁面付着");
+        if (axis >= 0 || !ui.surface.checked) {
+            const region = document.createElement("span");
+            region.textContent = [range, ui.surface.checked ? "" : "外形なし"].filter(Boolean).join("　");
+            ui.legend.append(region);
+        }
         ui.stats.textContent = `${format(time)} s　表示中の追跡粒子 ${tracked.toLocaleString("ja-JP")} 点　液滴換算 ${format(count)} 個　質量 ${format(mass)} mg`;
         ui.note.textContent = bins ? `一辺 ${format(step)} m の区画ごとに集計し、中心に表示します。端部と断面では区画を切り詰めます。` :
             "記号の大きさは実際の粒径と無関係です。" + (mode === "age" ? "滞留時間は投入から現在または壁面付着までの時間です。" : "");
@@ -345,9 +336,11 @@ window.createViewer = function createViewer(container, loadTrails) {
             p.y = h/2+panY+scale*(front*sb-z*cb);
             p.z = front*cb+z*sb;
         }
+        const style = getComputedStyle(root);
+        const tone = role => style.getPropertyValue("--"+role).trim();
         if (ui.surface.checked) {
             for (const p of vertices) project(p);
-            ctx.fillStyle = "rgba(65,115,165,.09)";
+            ctx.fillStyle = tone("surface");
             for (const face of faces) {
                 const {a,b,c} = face;
                 face.front = (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x) < 0;
@@ -362,13 +355,13 @@ window.createViewer = function createViewer(container, loadTrails) {
                     ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
                 }
             }
-            ctx.strokeStyle = "#557591";
+            ctx.strokeStyle = tone("outline");
             ctx.stroke();
         }
-        const pathCount = drawTrails(project, "#0067c5");
+        const pathCount = drawTrails(project, tone("accent"));
         for (const p of markers) project(p);
         markers.sort((a,b) => a.z-b.z);
-        ctx.strokeStyle = "#172c40";
+        ctx.strokeStyle = tone("ink");
         ctx.lineWidth = .7;
         const radius = markers.length > 5000 ? 2.2 : 3.6;
         for (const m of markers) {
@@ -380,16 +373,16 @@ window.createViewer = function createViewer(container, loadTrails) {
             else ctx.arc(m.x,m.y,radius,0,Math.PI*2);
             ctx.fill(); ctx.stroke();
         }
-        ctx.font = "bold 13px system-ui";
+        ctx.font = "bold "+style.fontSize+" system-ui";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         if (!markers.length && !pathCount) {
-            ctx.fillStyle = "#344e67";
+            ctx.fillStyle = tone("ink");
             ctx.fillText("この条件に該当する粒子はありません",w/2,h/2);
         }
         // Same projection and physical scale on all three axes.
         ctx.lineWidth = 2;
-        const axes = [[ca,sa*sb,"#ac401f"], [sa,-ca*sb,"#09774e"], [0,-cb,"#0067c5"]];
+        const axes = [[ca,sa*sb,tone("axis-x")], [sa,-ca*sb,tone("axis-y")], [0,-cb,tone("accent")]];
         axes.forEach(([x,y,color],i) => {
             ctx.fillStyle = ctx.strokeStyle = color;
             ctx.beginPath(); ctx.moveTo(55,h-54); ctx.lineTo(55+32*x,h-54+32*y);
@@ -399,7 +392,7 @@ window.createViewer = function createViewer(container, loadTrails) {
         const target = Math.min(100,w*.25)/scale;
         const base = 10**Math.floor(Math.log10(target));
         const length = base*(target/base >= 5 ? 5 : target/base >= 2 ? 2 : 1);
-        ctx.fillStyle = ctx.strokeStyle = "#354f68";
+        ctx.fillStyle = ctx.strokeStyle = tone("ink");
         ctx.beginPath();
         ctx.moveTo(w-20-length*scale,h-26); ctx.lineTo(w-20-length*scale,h-20);
         ctx.lineTo(w-20,h-20); ctx.lineTo(w-20,h-26);
