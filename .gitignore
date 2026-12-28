@@ -10,3 +10,7 @@ __pycache__/
 *.drops
 defaults.json
 theme.json
+
+# wmake build directories
+/openfoam/exportCellPoint/Make/*/
+/openfoam/exportCellPoint/lnInclude/
