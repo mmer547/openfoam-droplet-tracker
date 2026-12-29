@@ -118,13 +118,102 @@ class DropletResultsTests(unittest.TestCase):
         saved = Jobs(self.folder).defaults({})
         self.assertEqual((saved["workers"], saved["cell_cache_size"]), (4, 2048))
 
+    def test_integrator_defaults_and_parcel_validation(self):
+        jobs = Jobs(self.folder)
+        c = dict(self.config, integrator="midpoint", inlet_interaction="escape")
+        jobs.defaults({"settings": c})
+        self.assertEqual(Jobs(self.folder).defaults({})["integrator"], "midpoint")
+        for change in (dict(integrator="other"), dict(engine="parcel")):
+            with self.assertRaises(ValueError):
+                jobs.defaults({"settings": dict(c, **change)})
+        self.assertEqual(jobs.defaults({})["integrator"], "midpoint")
+
+    def test_midpoint_at_individual_times_uses_local_gas_and_buoyancy(self):
+        case = self.folder/"case"
+        (case/"1").mkdir()
+        (case/"1/U").write_text((case/"0/U").read_text().replace("(1 0 0)", "(3 0 0)"))
+        for t in (0, 1):
+            scalar(case/str(t), "rho", 1+t, 1+t)
+            scalar(case/str(t), "nu", (1+t)*1e-5, (1+t)*1e-5)
+        c = dict(self.config, integrator="midpoint", duration=.125, dt=.125, end=.125,
+                 velocity=[0., 0., 0.], gravity=[1., 0., 0.], rows=[dict(diameter=100, count=4)])
+        path = self.folder/"midpoint.drops"
+        calculate(c, path)
+        (self.folder/"case").rename(self.folder/"offline")
+        saved = json.loads(read_result(path, "summary"))
+        self.assertEqual(saved["integrator"], "midpoint")
+        self.assertEqual(saved["groups"][0]["midpoint_fallbacks"], 0)
+        xyz = points(path, 0)
+        birth = xyz[:, 3]
+        np.testing.assert_allclose(birth, np.arange(4)*.03125)
+        h = c["end"]-birth
+
+        def coefficients(t, speed):
+            rho, nu, gas = 1+t, (1+t)*1e-5, 1+2*t
+            re = np.abs(gas-speed)*1e-4/nu
+            tau = c["rho"]*1e-8/(18*rho*nu*(1+re**(2/3)/6))
+            return tau, gas+tau*(1-rho/c["rho"])
+
+        tau, terminal = coefficients(birth, 0.)
+        v_half = terminal*(1-np.exp(-.5*h/tau))
+        tau, terminal = coefficients(birth+.5*h, v_half)
+        expected = terminal*(h+tau*np.expm1(-h/tau))
+        np.testing.assert_allclose(xyz[:, 0], expected, rtol=2e-7)
+
+    def test_invalid_midpoint_only_falls_back_for_affected_particle(self):
+        c = dict(self.config, velocity=[0., 0., 0.], duration=0., dt=.01, end=.01,
+                 rows=[dict(diameter=100, count=3)])
+        sample = Flow.sample
+
+        def invalidate(flow, t, xyz):
+            values, ok = sample(flow, t, xyz)
+            if t == .005:
+                ok[1] = False
+                values[1] = np.nan
+            return values, ok
+
+        paths = [self.folder/(name+".drops") for name in ("default", "start", "midpoint", "mixed")]
+        calculate(c, paths[0])
+        calculate(dict(c, integrator="start"), paths[1])
+        np.testing.assert_array_equal(points(paths[0], 0), points(paths[1], 0))
+        c["integrator"] = "midpoint"
+        calculate(c, paths[2])
+        with patch.object(Flow, "sample", invalidate):
+            s = calculate(c, paths[3])
+        self.assertEqual(s["groups"][0]["midpoint_fallbacks"], 1)
+        expected = points(paths[2], 0).copy()
+        self.assertNotEqual(expected[1, 0], points(paths[0], 0)[1, 0])
+        expected[1] = points(paths[0], 0)[1]
+        np.testing.assert_array_equal(points(paths[3], 0), expected)
+
+    def test_midpoint_mass_and_count_by_size_with_sticking_and_exits(self):
+        c = dict(self.config, mode="mass", integrator="midpoint", velocity=[1., 0., -3.],
+                 rows=[dict(diameter=2000, count=32, percent=40),
+                       dict(diameter=20, count=16, percent=60)])
+        s = calculate(c, self.folder/"mass.drops")
+        for g, fraction in zip(s["groups"], (.4, .6)):
+            counts = np.array(g["inventory"])
+            np.testing.assert_array_equal(counts[:, 0], counts[:, 1:].sum(axis=1))
+            self.assertFalse(counts[:, 4].any())
+            self.assertEqual(counts[-1, 0], g["count"])
+            self.assertAlmostEqual(counts[-1, 1:].sum()*g["mass_kg"], .002*fraction)
+        self.assertGreater(s["groups"][0]["inventory"][-1][2], 0)
+        self.assertGreater(s["groups"][0]["midpoint_fallbacks"], 0)
+        self.assertGreater(sum(s["groups"][1]["inventory"][-1][5:7]), 0)
+
     def test_parallel_matches_serial_including_deposits_and_transient_fields(self):
+        self.check_parallel_tracking("start")
+
+    def test_parallel_midpoint_matches_serial(self):
+        self.check_parallel_tracking("midpoint")
+
+    def check_parallel_tracking(self, integrator):
         case = self.folder/"case"
         (case/"2").mkdir()
         (case/"2/U").write_text((case/"0/U").read_text().replace("(1 0 0)", "(2 0 0)"))
         for t in (0, 2):
             scalar(case/str(t), "rho", 1+t, 2+t)
-        c = dict(self.config, interval=.1, duration=.2, velocity=[1., 0., -3.],
+        c = dict(self.config, integrator=integrator, interval=.1, duration=.2, velocity=[1., 0., -3.],
                  rows=[dict(diameter=2000, count=83), dict(diameter=20, count=55)])
         serial = self.folder/"serial.drops"
         parallel = self.folder/"parallel.drops"
@@ -500,9 +589,9 @@ class DropletResultsTests(unittest.TestCase):
         flow.sampler, flow.times = data, np.array([0.])
         flow.boundary_surfaces = lambda: {name: data.patch_surface(name)
                                           for name in ("inlet", "outlet", "walls")}
-        for engine in ("cell", "parcel"):
-            result = self.folder/(engine+".drops")
-            config = dict(self.config, engine=engine, outlets=["outlet"], mode="rate",
+        for engine, integrator in (("cell", "start"), ("cell", "midpoint"), ("parcel", "start")):
+            result = self.folder/(engine+integrator+".drops")
+            config = dict(self.config, engine=engine, integrator=integrator, outlets=["outlet"], mode="rate",
                           duration=.25, end=1., dt=.025, interval=.1)
             with patch("track_particles.CellPointFlow", return_value=flow):
                 s = calculate(config, result)

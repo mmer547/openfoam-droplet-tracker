@@ -64,6 +64,11 @@ def prepare(config, *, for_defaults=False):
     sampling_settings(config, groups)
     if config["wall"] not in ("stick", "rebound") or config["engine"] not in ("vtk", "cell", "parcel"):
         raise ValueError("壁条件または追跡方法が不正です。")
+    integrator = config.get("integrator", "start")
+    if integrator not in ("start", "midpoint"):
+        raise ValueError("時間積分の方法を選択してください。")
+    if config["engine"] == "parcel" and integrator == "midpoint":
+        raise ValueError("セル面追跡では中点評価を使用できません。")
     inlet_interaction = config.get("inlet_interaction", "escape")
     if inlet_interaction not in ("escape", "rebound"):
         raise ValueError("入口に戻った液滴の扱いを選択してください。")
@@ -384,9 +389,10 @@ def record_groups(config, path, progress, groups, flow, marker, workers, cache):
                 start=start, end=end, dt=dt, injection_duration=config["duration"], seed=config["seed"]+index,
                 count=group["count"], diameter=group["diameter_um"]*1e-6, liquid_density=config["rho"],
                 gas_density=config["gas"], gas_viscosity=config["mu"], gas_nu=config["nu"],
-                gravity=config["gravity"],
+                gravity=config["gravity"], integrator=config.get("integrator", "start"),
                 initial_velocity=source.get("velocity"), tau=0., parcel_tracking=config["engine"] == "parcel",
                 output=None, flow_csv=None, track_interval=None)
+            fallbacks = 0
             if group["count"]:
                 contact = boundaries
                 if model != "point":
@@ -396,7 +402,9 @@ def record_groups(config, path, progress, groups, flow, marker, workers, cache):
                 if not inlet:
                     from .injection import sample_source
                     seeds = sample_source(source, args.count, args.seed)
-                run(args, flow=flow, patches=patches, boundaries=contact, observer=recorder, seeds=seeds)
+                fallbacks = run(args, flow=flow, patches=patches, boundaries=contact, observer=recorder, seeds=seeds)
+            if args.integrator == "midpoint":
+                group["midpoint_fallbacks"] = fallbacks
             recorder.finish()
             progress(index, end)
         metadata("summary", summary)

@@ -37,6 +37,7 @@ Windows では [start_droplet.cmd](start_droplet.cmd) からも起動できま�
 | 90°曲がり管での液滴付着率を実験と比較する | [Wilson の曲がり管での検証結果](docs/wilson-bend-validation.md) |
 | 時間刻みと液滴半径が付着率に与える影響を確認する | [時間刻みと壁面接触判定の検証](docs/wilson-time-step-contact.md) |
 | 抗力、反発、気流補間の精度と OpenFOAM との軌道差を確認する | [単一液滴と渦流れによる検証、OpenFOAM との軌道比較](docs/particle-verification.md) |
+| 時間積分の方法を選ぶ | [始点評価と中点評価の位置誤差と計算時間](docs/time-integration-verification.md) |
 | 投入条件、ガス物性、壁面処理、収支の読み方を確認する | [画面の使い方](docs/gui.md) |
 | コマンドラインで追跡し、CSV や VTK ファイルを出力する | [コマンドラインの使い方](docs/cli.md) |
 | cellPoint 補間とセル面追跡に必要なデータを出力する | [OpenFOAM の事前処理](docs/cli.md#openfoam-の事前処理) |

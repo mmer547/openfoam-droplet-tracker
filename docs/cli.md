@@ -25,9 +25,12 @@ python track_particles.py case/case.foam seeds.csv tracks.csv \
 | 目的 | オプション | 注意点 |
 |---|---|---|
 | 保存した気流場で液滴を追跡する | `--diameter d` | 既定は VTK 補間と `sphereDrag` |
+| 通常モードで中点評価を使う | `--integrator midpoint` | `--diameter` または正の `--tau` が必要。既定は `--integrator start` |
 | 以前の抗力相関を使う | `--diameter d --drag-model schiller-naumann` | 通常モードで使用 |
 | cellPoint 補間を使う | `--cell-point` | 事前処理が必要。複数の保存時刻に対応 |
 | OpenFOAM v2606 と比較する | `--parcel-tracking --diameter d` | 事前処理が必要。1 時刻の固定場と `sphereDrag` を使用 |
+
+中点評価は VTK 補間と `--cell-point` で使えます。流体トレーサーと `--parcel-tracking` では使えません。終了時の `midpoint_fallbacks` は、境界との交差や補間失敗により始点評価に戻った延べ回数です。1 粒子の 1 ステップを 1 回と数えます。[始点評価との精度・計算時間の比較](time-integration-verification.md)を参照してください。
 
 セル面追跡では投入直後の移動量が通常モードと異なります。比較するときは[セル面追跡の計算例](physics.md#セル面追跡)を確認してください。
 

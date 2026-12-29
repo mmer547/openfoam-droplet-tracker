@@ -127,6 +127,10 @@
             <details open><summary>追跡方法</summary>
               <label>補間と追跡<select id="engine"><option value="vtk">通常（VTK 補間）</option><option value="cell">cellPoint 補間</option><option value="parcel">セル面追跡（定常場）</option></select></label>
               <p id="engineHelp" class="muted"></p>
+              <div id="integration">
+                <label>時間積分<select id="integrator"><option value="start">始点評価（既定）</option><option value="midpoint">中点評価</option></select></label>
+                <p id="integratorHelp" class="muted" hidden>半ステップ後の位置で気流と抗力を再評価します。境界を越える予測では始点評価に戻ります。急加速時は刻みを半分にして結果を比較してください。</p>
+              </div>
             </details>
             <details id="sampling"><summary>並列計算とキャッシュ</summary>
               <label>CPU 並列数<select id="workers">

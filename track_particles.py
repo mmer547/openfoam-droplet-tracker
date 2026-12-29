@@ -268,7 +268,7 @@ class Flow:
         return self._sample_between(j-1, j, weight, xyz)
 
     def sample_release(self, times, xyz):
-        """Sample a batch at individual release times using the bracketing fields."""
+        """Sample at sorted per-particle times (release or midpoint)."""
         if times[0] == times[-1] or len(self.times) == 1:
             return self.sample(times[0], xyz)
         right = np.clip(np.searchsorted(self.times, times), 1, len(self.times)-1)
@@ -722,6 +722,29 @@ def local_gas(a, flow, samples):
     return density, viscosity
 
 
+def midpoint_state(flow, boundaries, xyz, speed, samples, predicted, mid_speed, end, h):
+    """Use the start state for predictions beyond a boundary or outside the mesh."""
+    # A predictor can cross a thin wall and end up in another valid fluid cell.
+    # It is only a sampling request, never a committed impact or exit.
+    faces, _ = boundaries.first_faces(xyz, predicted)
+    inside = faces < 0
+    if not inside.any():
+        return samples, speed, len(xyz)
+    points = predicted if inside.all() else predicted[inside]
+    if np.isscalar(h):
+        values, valid = flow.sample(end - .5*h, points)
+    else:
+        values, valid = flow.sample_release(end - .5*h[inside, 0], points)
+    if inside.all() and valid.all():
+        return values, mid_speed, 0
+    # Map the sampler's subset mask back to the full batch.
+    inside[inside] = valid
+    combined = samples.astype(np.result_type(samples, values), copy=True)
+    combined[inside] = values[valid]
+    mid_speed[~inside] = speed[~inside]
+    return combined, mid_speed, int((~inside).sum())
+
+
 def run_parcels(a, flow, boundaries, seeds, releases, start, observer=None):
     from droplet_tracker.parcel_tracking import ParcelTracker
     tracker = ParcelTracker(flow.sampler, boundaries.names, len(seeds), a.diameter,
@@ -805,6 +828,14 @@ def run_parcels(a, flow, boundaries, seeds, releases, start, observer=None):
 
 
 def run(a, *, flow=None, patches=None, boundaries=None, observer=None, seeds=None):
+    integrator = getattr(a, "integrator", "start")
+    if integrator not in ("start", "midpoint"):
+        raise ValueError(f"Unknown integrator: {integrator}")
+    if integrator == "midpoint":
+        if getattr(a, "parcel_tracking", False):
+            raise ValueError("--integrator midpoint is incompatible with --parcel-tracking")
+        if a.diameter is None and a.tau <= 0:
+            raise ValueError("--integrator midpoint requires --diameter or positive --tau")
     if not a.patch and seeds is None:
         with a.seeds.open() as f:
             seeds = np.array([[float(r[k]) for k in ("x", "y", "z")] for r in csv.DictReader(f)])
@@ -862,10 +893,25 @@ def _track(a, flow, patches, boundaries, observer, seeds):
     droplet = a.diameter is not None
     drag_model = getattr(a, "drag_model", DEFAULT_DRAG_MODEL)
     inertial = droplet or a.tau > 0
-    gravity = np.asarray(a.gravity)
+    midpoint = getattr(a, "integrator", "start") == "midpoint"
+    fallbacks = 0
+    acceleration = np.asarray(a.gravity)
     variable_gas = droplet and bool(getattr(flow, "gas_fields", ()))
     if droplet and not variable_gas:
-        gravity = gravity * (1 - a.gas_density / a.liquid_density)
+        acceleration = acceleration * (1 - a.gas_density / a.liquid_density)
+
+    def coefficients(state, velocity):
+        if not droplet:
+            return np.asarray([[a.tau]]), acceleration
+        density, viscosity = a.gas_density, a.gas_viscosity
+        effective = acceleration
+        if variable_gas:
+            density, viscosity = local_gas(a, flow, state)
+            effective = acceleration*(1-np.asarray(density).reshape(-1, 1)/a.liquid_density)
+        relaxation = droplet_relaxation(state[:, :3]-velocity, a.diameter, a.liquid_density,
+                                        density, viscosity, drag_model)
+        return relaxation, effective
+
     finalized = dict.fromkeys(("deposited", "escaped", "boundary", "outside", "rebounded"), 0)
     missed = []
     crossings = {name: [] for name in sorted(outlets)}
@@ -908,16 +954,16 @@ def _track(a, flow, patches, boundaries, observer, seeds):
                 continue
             vel = samples[:, :3]
             if inertial:
-                if droplet:
-                    density, viscosity = a.gas_density, a.gas_viscosity
-                    if variable_gas:
-                        density, viscosity = local_gas(a, flow, samples)
-                        gravity = np.asarray(a.gravity)*(1-np.asarray(density).reshape(-1, 1)/a.liquid_density)
-                    tau = droplet_relaxation(vel-speed, a.diameter, a.liquid_density,
-                                             density, viscosity, drag_model)
-                else:
-                    tau = np.asarray([[a.tau]])
                 initial_speed = speed
+                tau, gravity = coefficients(samples, initial_speed)
+                if midpoint:
+                    predicted, mid_speed = relaxation_step(xyz, initial_speed, vel, tau, gravity, .5*h)
+                    state, mid_speed, skipped = midpoint_state(
+                        flow, boundaries, xyz, initial_speed, samples, predicted, mid_speed, end, h)
+                    fallbacks += skipped
+                    vel = state[:, :3]
+                    tau, gravity = coefficients(state, mid_speed)
+                # The full step and any subsequent rebound use the same coefficients.
                 trial, speed = relaxation_step(xyz, initial_speed, vel, tau, gravity, h)
             else:
                 trial = xyz + h*vel
@@ -994,6 +1040,8 @@ def _track(a, flow, patches, boundaries, observer, seeds):
     if missed:
         count = boundaries.count_enclosed(np.concatenate(missed))
         print("outside_inside_mesh=" + ("unknown" if count is None else str(count)))
+    if midpoint:
+        return fallbacks
 
 
 if __name__ == "__main__":
@@ -1012,6 +1060,8 @@ if __name__ == "__main__":
                         help="compare with v2606 face tracking, sphereDrag, analytical U and maxCo=1")
     parser.add_argument("--end", required=True, type=float)
     parser.add_argument("--dt", required=True, type=float)
+    parser.add_argument("--integrator", choices=("start", "midpoint"), default="start",
+                        help="evaluate normal-mode inertial coefficients at start (default) or predicted midpoint")
     model = parser.add_mutually_exclusive_group()
     model.add_argument("--diameter", type=float, help="enable spherical droplet drag, diameter in m")
     model.add_argument("--tau", type=float, default=0, help="Stokes relaxation time in seconds")
@@ -1090,4 +1140,8 @@ if __name__ == "__main__":
             parser.error("--initial-velocity components must be finite")
     if args.gravity is None:
         args.gravity = (0, 0, -9.81) if args.diameter is not None else (0, 0, 0)
-    run(args)
+    if args.integrator == "midpoint" and (args.parcel_tracking or (args.diameter is None and args.tau <= 0)):
+        parser.error("--integrator midpoint requires normal tracking with --diameter or positive --tau")
+    fallbacks = run(args)
+    if args.integrator == "midpoint":
+        print(f"midpoint_fallbacks={fallbacks}")

@@ -17,6 +17,9 @@ from track_particles import Boundaries, droplet_relaxation, relaxation_step, run
 
 
 LIQUID, GAS, MU = 998.2, 1.204, 1.81e-5
+# DOP853 reference values in m (free fall) and µm (rigid rotation).
+FALL_500 = 1.20872088941
+ROTATION = ((.11, 881.337507), (.26, 2018.445015))
 
 
 class PrescribedFlow:
@@ -68,8 +71,8 @@ def track(flow, seeds, end, dt, boundary=None, **settings):
                            initial_velocity=[0., 0., 0.])
     vars(args).update(settings)
     record = Record(end)
-    run(args, flow=PrescribedFlow(flow), patches={}, boundaries=boundary or Unbounded(),
-        seeds=np.asarray(seeds, dtype=float), observer=record)
+    record.fallbacks = run(args, flow=PrescribedFlow(flow), patches={}, boundaries=boundary or Unbounded(),
+                           seeds=np.asarray(seeds, dtype=float), observer=record)
     return record
 
 
@@ -89,6 +92,29 @@ def wind_distance(diameter, wind):
     return tau0*(wind-integral)
 
 
+def uniform_distance(diameter, wind, gravity, steps, **settings):
+    tau0 = LIQUID*diameter**2/(18*MU)
+    result = track(lambda xyz: np.broadcast_to([wind, 0., 0.], xyz.shape),
+                   [[0., 0., 0.]], tau0, tau0/steps,
+                   diameter=diameter, gravity=[gravity, 0., 0.], **settings)
+    return result.active[0][0]
+
+
+def radial_drift(st, step_us, integrator):
+    radius = .0381
+    speed = 1.56e-5*10000/.0103
+    diameter = .0103*math.sqrt(9*st/(770*10000))
+
+    def rotation(xyz):
+        return np.column_stack((-xyz[:, 1], xyz[:, 0], np.zeros(len(xyz))))*(speed/radius)
+
+    result = track(rotation, [[radius, 0., 0.]], .004, step_us*1e-6,
+                   initial_velocity=[0., speed, 0.], diameter=diameter,
+                   liquid_density=908.6, gas_density=1.18, gas_viscosity=1.8408e-5,
+                   integrator=integrator)
+    return (np.linalg.norm(result.active[0])-radius)*1e6
+
+
 class IntegrationTests(unittest.TestCase):
     def test_constant_relaxation_uniform_wind(self):
         tau = np.array([[.01]])
@@ -105,26 +131,29 @@ class IntegrationTests(unittest.TestCase):
                     np.testing.assert_allclose(x, t*gas-tau*exact_v, rtol=1e-12, atol=1e-14)
 
     def check_distance(self, diameter, wind, gravity, reference, max_error):
-        tau0 = LIQUID*diameter**2/(18*MU)
         previous = math.inf
+        previous_mid = math.inf
         for steps in (20, 40, 80, 160, 320):
             with self.subTest(steps=steps):
-                result = track(lambda xyz: np.broadcast_to([wind, 0., 0.], xyz.shape),
-                               [[0., 0., 0.]], tau0, tau0/steps,
-                               diameter=diameter, gravity=[gravity, 0., 0.])
-                self.assertFalse(result.events)
-                error = abs(result.active[0][0]/reference-1)
+                args = diameter, wind, gravity, steps
+                error = abs(uniform_distance(*args)/reference-1)
                 # Bound the current first-order error without requiring its sign.
                 self.assertLess(error, max_error*20/steps)
                 self.assertLessEqual(error, .55*previous + 1e-12)
                 previous = error
+                mid = abs(uniform_distance(*args, integrator="midpoint")/reference-1)
+                self.assertLess(mid, .5*error)
+                # Smooth acceleration, excluding the Re_p = 1000 transition.
+                if wind == 10.:
+                    self.assertLess(mid, previous_mid/2**1.8)
+                previous_mid = mid
 
     def test_free_fall_transient_distance(self):
         # DOP853 reference distance [m] at tau0, positive x downwards, buoyancy on.
         for um, distance, limit in ((10, 3.38234117059e-7, 1.3e-5),
                                     (100, .00326072510007, .0012),
                                     (200, .0472785630219, .0036),
-                                    (500, 1.20872088941, .008)):
+                                    (500, FALL_500, .008)):
             with self.subTest(diameter_um=um):
                 self.check_distance(um*1e-6, 0., 9.81, distance, limit)
 
@@ -146,6 +175,14 @@ class IntegrationTests(unittest.TestCase):
                 drag = .5*GAS*cd*speed**2*(math.pi*d**2/4)
                 weight = LIQUID*(math.pi*d**3/6)*acceleration
                 self.assertAlmostEqual(drag/weight, 1., delta=3e-9)
+                # The tracker records positions. Compare the mean speed in
+                # the final step to the force-balanced speed above.
+                def fall(steps):
+                    result = track(np.zeros_like, [[0., 0., 0.]], steps*tau0/20, tau0/20,
+                                   diameter=d, gravity=[9.81, 0., 0.], integrator="midpoint")
+                    return result.active[0][0]
+
+                self.assertAlmostEqual((fall(400)-fall(399))/(tau0/20)/speed, 1., delta=3e-9)
 
     def test_acceleration_from_rest_in_uniform_wind(self):
         for um, wind, limit in ((10, 10., .0045), (100, 10., .011), (200, 10., .013),
@@ -155,26 +192,37 @@ class IntegrationTests(unittest.TestCase):
                 self.check_distance(d, wind, 0., wind_distance(d, wind), limit)
 
     def test_radial_drift_in_rigid_rotation(self):
-        radius = .0381
-        speed = 1.56e-5*10000/.0103
-
-        def rotation(xyz):
-            return np.column_stack((-xyz[:, 1], xyz[:, 0], np.zeros(len(xyz))))*(speed/radius)
-
         # DOP853 reference radial displacement [um] after 4 ms, no gravity.
-        for st, reference in ((.11, 881.337507), (.26, 2018.445015)):
-            diameter = .0103*math.sqrt(9*st/(770*10000))
+        for st, reference in ROTATION:
             previous = math.inf
+            previous_mid = math.inf
             for step_us in (40, 20, 10, 5, 2.5):
                 with self.subTest(st=st, step_us=step_us):
-                    result = track(rotation, [[radius, 0., 0.]], .004, step_us*1e-6,
-                                   initial_velocity=[0., speed, 0.], diameter=diameter,
-                                   liquid_density=908.6, gas_density=1.18, gas_viscosity=1.8408e-5)
-                    displacement = (np.linalg.norm(result.active[0])-radius)*1e6
-                    error = abs(displacement-reference)
+                    error = abs(radial_drift(st, step_us, "start")-reference)
                     self.assertLess(error, 12.1*step_us)
                     self.assertLessEqual(error, .51*previous + 1e-6)
                     previous = error
+                    mid = abs(radial_drift(st, step_us, "midpoint")-reference)
+                    self.assertLess(mid, .01*error)
+                    if step_us <= 10:
+                        self.assertLess(mid, previous_mid/2**1.8)
+                    previous_mid = mid
+
+    def test_midpoint_preserves_constant_tau_solution_for_long_steps(self):
+        for ratio in (.01, 1., 100.):
+            with self.subTest(ratio=ratio):
+                dt = ratio*.001
+                result = track(lambda xyz: np.broadcast_to([2., 0., 0.], xyz.shape),
+                               [[0., 0., 0.]], dt, dt, tau=.001, gravity=[0., 0., -9.81],
+                               integrator="midpoint")
+                expected = np.array([2., 0., -.00981])*(dt+.001*math.expm1(-ratio))
+                np.testing.assert_allclose(result.active[0], expected, rtol=1e-12, atol=1e-16)
+                self.assertEqual(result.fallbacks, 0)
+
+    def test_midpoint_requires_normal_inertial_tracking(self):
+        for settings in ({}, dict(tau=.01, parcel_tracking=True)):
+            with self.assertRaisesRegex(ValueError, "midpoint"):
+                track(np.zeros_like, [[0., 0., 0.]], .1, .01, integrator="midpoint", **settings)
 
 
 def ceiling(radius, half_width=.001, **options):
@@ -202,6 +250,30 @@ class ContactTests(unittest.TestCase):
         seeds = [[.00025, -.0001, -radius-gap] for gap in gaps]
         return track(np.zeros_like, seeds, .002, dt, boundary=wall, tau=self.tau,
                      gravity=[0., 0., -self.g], initial_velocity=[0., 0., self.g*self.tau])
+
+    def test_midpoint_does_not_sample_through_wall_or_end_neighbour_early(self):
+        def gas(xyz):
+            self.assertTrue((xyz[:, 2] < 0).all())
+            return np.column_stack((100*xyz[:, 2], np.zeros(len(xyz)), np.ones(len(xyz))))
+
+        for action in ("stick", "rebound"):
+            wall = ceiling(0., .1, wall_interaction=action)
+            settings = dict(boundary=wall, tau=.01, initial_velocity=[0., 0., 1.])
+            seeds = [[.001, 0., -.00025], [.001, 0., -.002]]
+            start = track(gas, seeds, .001, .001, **settings)
+            mid = track(gas, seeds, .001, .001, integrator="midpoint", **settings)
+            self.assertEqual(mid.fallbacks, 1)
+            self.assertEqual(set(mid.active), set(start.active))
+            if action == "stick":
+                self.assertEqual(len(mid.events), 1)
+                self.assertEqual(mid.events[0][:3], (0, "deposited", "wall"))
+                self.assertAlmostEqual(mid.events[0][3], .00025)
+            else:
+                self.assertFalse(mid.events)
+                np.testing.assert_allclose(mid.active[0], start.active[0])
+            # The other particle sees Ux = -0.15 at z = -0.0015 m.
+            expected = .001 - .15*(.001+.01*math.expm1(-.1))
+            self.assertAlmostEqual(mid.active[1][0], expected, delta=1e-15)
 
     def test_legacy_chord_misses_ceiling_between_endpoints(self):
         # Characterize the old algorithm only. The true first contact is on the
