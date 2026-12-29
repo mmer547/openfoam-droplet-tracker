@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import vtk
 from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
-from droplet_tracker.curved_contact import stop_at_curve
+from droplet_tracker.curved_contact import CurveIndex, stop_at_curve
 from droplet_tracker.gas_properties import steady_case
 from droplet_tracker.parallel_sampling import ParallelSampler, capacity, sampling_plan
 from droplet_tracker.wall_interaction import reflect_outward
@@ -411,6 +411,7 @@ class Boundaries:
         faces = vtk_to_numpy(mesh.GetPolys().GetConnectivityArray()).reshape(-1, 3)
         a, b, c = xyz[faces].transpose(1, 0, 2)
         self.grid = BoundaryGrid(a, b, c)
+        self.curves = CurveIndex(a, b, c)
         self.geometry_scale = mesh.GetLength()
         self.hit_tolerance = 64 * np.finfo(float).eps * self.geometry_scale
         self.face_origins = a
