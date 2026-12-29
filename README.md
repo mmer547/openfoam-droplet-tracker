@@ -36,6 +36,7 @@ Windows では [start_droplet.cmd](start_droplet.cmd) からも起動できま�
 | 液滴に働く力、粒径と沈降速度の関係、時間積分、壁面接触を理解する | [液滴の物理モデルと数値解法](docs/physics.md) |
 | 90°曲がり管での液滴付着率を実験と比較する | [Wilson の曲がり管での検証結果](docs/wilson-bend-validation.md) |
 | 時間刻みと液滴半径が付着率に与える影響を確認する | [時間刻みと壁面接触判定の検証](docs/wilson-time-step-contact.md) |
+| 時間積分と交差判定の改良が曲がり管の予測に与える影響を比べる | [Wilson の曲がり管での 4 方式の比較](docs/wilson-method-comparison.md) |
 | 抗力、反発、気流補間の精度と OpenFOAM との軌道差を確認する | [単一液滴と渦流れによる検証、OpenFOAM との軌道比較](docs/particle-verification.md) |
 | 時間積分の方法を選ぶ | [始点評価と中点評価の位置誤差と計算時間](docs/time-integration-verification.md) |
 | ステップ途中での壁面接触の見逃しを確認する | [曲線判定と線分判定の接触時刻と計算時間](docs/wall-contact-verification.md) |
