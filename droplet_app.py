@@ -26,7 +26,7 @@ def checked_defaults(data):
     keys = ("engine", "mode", "wall", "inlet_interaction", "rho", "gas", "mu",
             "start", "end", "duration", "dt", "interval", "seed", "velocity", "gravity")
     settings = {k: data[k] for k in keys}
-    for key in ("workers", "cell_cache_size", "integrator"):
+    for key in ("workers", "cell_cache_size", "integrator", "contact_path"):
         if key in data:
             settings[key] = data[key]
     settings["amount"] = data.get("amount")

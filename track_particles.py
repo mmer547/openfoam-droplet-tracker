@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import vtk
 from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
+from droplet_tracker.curved_contact import stop_at_curve
 from droplet_tracker.gas_properties import steady_case
 from droplet_tracker.parallel_sampling import ParallelSampler, capacity, sampling_plan
 from droplet_tracker.wall_interaction import reflect_outward
@@ -485,17 +486,27 @@ class Boundaries:
         faces, fraction = self.first_faces(start, end)
         return np.where(faces >= 0, self.patch_ids[faces], -1), fraction
 
-    def after_rebound(self, face, pos, velocity, equilibrium, tau, remaining, report):
+    def stop_at_contact(self, start, end, velocity, target, tau, width, *, curved, tangent_face=None):
+        """Truncate the trial positions in place and return elapsed time fractions."""
+        if curved and tau is not None and not np.array_equal(velocity, target):
+            return stop_at_curve(self, start, end, velocity, target, tau, width, tangent_face)
+        faces, fraction = self.first_faces(start, end, tangent_face=tangent_face)
+        hit = faces >= 0
+        end[hit] = start[hit] + fraction[hit, None]*(end[hit]-start[hit])
+        return faces, fraction
+
+    def after_rebound(self, face, pos, velocity, equilibrium, tau, remaining, report, *, curved=True):
         """Finish one particle's step from the wall, reporting any later impacts."""
         stalled = set()
         sliding = []
         while True:
             normal = self.normals[face] / np.linalg.norm(self.normals[face])
-            # Start the next segment on the fluid side of the plane. Otherwise
-            # a chord riding the shared edge of two nearly coplanar triangles
-            # can start just outside and miss the neighbouring triangle.
+            # The line locator needs an inward offset along shared edges.
+            # A curved return must start on the wall: adding a gap on every
+            # bounce feeds energy into a damped sequence of short flights.
             gap = (pos - self.face_origins[face]) @ normal
-            pos = pos - max(0., gap + .25*self.hit_tolerance)*normal
+            offset = 0. if curved and tau is not None else .25*self.hit_tolerance
+            pos = pos - max(0., gap + offset)*normal
             velocity = reflect_outward(velocity[None, :], normal[None, :], self.restitution,
                                        self.tangential_damping)[0]
             span = remaining
@@ -538,12 +549,14 @@ class Boundaries:
                     end, next_velocity = pos + span*velocity, velocity
                 else:
                     end, next_velocity = relaxation_step(pos, velocity, target, np.array([tau]), 0., span)
-                faces, fractions = self.first_faces(pos[None, :], end[None, :],
-                                                    tangent_face=tangent_face)
+                faces, fractions = self.stop_at_contact(
+                    pos[None, :], end[None, :], velocity[None, :],
+                    target[None, :] if tau is not None else None, tau, span,
+                    curved=curved, tangent_face=tangent_face)
                 if faces[0] >= 0:
                     face = faces[0]
                     u = fractions[0]
-                    pos = pos + u*(end-pos)
+                    pos = end
                     elapsed = u*span
                     if tau is not None:
                         velocity = velocity - np.expm1(-elapsed/tau)*(target-velocity)
@@ -722,14 +735,13 @@ def local_gas(a, flow, samples):
     return density, viscosity
 
 
-def midpoint_state(flow, boundaries, xyz, speed, samples, predicted, mid_speed, end, h):
+def midpoint_state(flow, faces, speed, samples, predicted, mid_speed, end, h):
     """Use the start state for predictions beyond a boundary or outside the mesh."""
     # A predictor can cross a thin wall and end up in another valid fluid cell.
     # It is only a sampling request, never a committed impact or exit.
-    faces, _ = boundaries.first_faces(xyz, predicted)
     inside = faces < 0
     if not inside.any():
-        return samples, speed, len(xyz)
+        return samples, speed, len(speed)
     points = predicted if inside.all() else predicted[inside]
     if np.isscalar(h):
         values, valid = flow.sample(end - .5*h, points)
@@ -828,6 +840,12 @@ def run_parcels(a, flow, boundaries, seeds, releases, start, observer=None):
 
 
 def run(a, *, flow=None, patches=None, boundaries=None, observer=None, seeds=None):
+    path = getattr(a, "contact_path", None)
+    if path is not None:
+        if path not in ("curve", "chord"):
+            raise ValueError(f"Unknown contact path: {path}")
+        if getattr(a, "parcel_tracking", False) or (a.diameter is None and a.tau <= 0):
+            raise ValueError("--contact-path requires normal tracking with --diameter or positive --tau")
     integrator = getattr(a, "integrator", "start")
     if integrator not in ("start", "midpoint"):
         raise ValueError(f"Unknown integrator: {integrator}")
@@ -893,6 +911,7 @@ def _track(a, flow, patches, boundaries, observer, seeds):
     droplet = a.diameter is not None
     drag_model = getattr(a, "drag_model", DEFAULT_DRAG_MODEL)
     inertial = droplet or a.tau > 0
+    curved = inertial and getattr(a, "contact_path", None) != "chord"
     midpoint = getattr(a, "integrator", "start") == "midpoint"
     fallbacks = 0
     acceleration = np.asarray(a.gravity)
@@ -958,15 +977,19 @@ def _track(a, flow, patches, boundaries, observer, seeds):
                 tau, gravity = coefficients(samples, initial_speed)
                 if midpoint:
                     predicted, mid_speed = relaxation_step(xyz, initial_speed, vel, tau, gravity, .5*h)
+                    predicted_faces, _ = boundaries.stop_at_contact(
+                        xyz, predicted, initial_speed, vel+tau*gravity, tau, .5*h, curved=curved)
                     state, mid_speed, skipped = midpoint_state(
-                        flow, boundaries, xyz, initial_speed, samples, predicted, mid_speed, end, h)
+                        flow, predicted_faces, initial_speed, samples, predicted, mid_speed, end, h)
                     fallbacks += skipped
                     vel = state[:, :3]
                     tau, gravity = coefficients(state, mid_speed)
                 # The full step and any subsequent rebound use the same coefficients.
                 trial, speed = relaxation_step(xyz, initial_speed, vel, tau, gravity, h)
+                equilibrium = vel + tau*gravity
             else:
                 trial = xyz + h*vel
+                initial_speed = equilibrium = tau = None
             def report(index, hit, u, pos):
                 finalized[boundaries.status[index]] += len(u)
                 hit_times = (t + h*u if step_start is None else
@@ -978,14 +1001,15 @@ def _track(a, flow, patches, boundaries, observer, seeds):
                                       boundaries.names[index])
                 if a.flow_csv and boundaries.status[index] == "escaped":
                     crossings[boundaries.names[index]].append(hit_times)
-            faces, fraction = boundaries.first_faces(xyz, trial)
+            faces, fraction = boundaries.stop_at_contact(
+                xyz, trial, initial_speed, equilibrium, tau, h, curved=curved)
             remaining = faces < 0
             collided = np.flatnonzero(~remaining)
             patches = boundaries.patch_ids[faces[collided]]
             for index in np.unique(patches):
                 hit = collided[patches == index]
                 u = fraction[hit]
-                contact = xyz[hit] + u[:, None]*(trial[hit]-xyz[hit])
+                contact = trial[hit]
                 report(index, hit, u, contact)
                 if index not in boundaries.rebound_patches:
                     continue
@@ -996,7 +1020,7 @@ def _track(a, flow, patches, boundaries, observer, seeds):
                     target = relaxation = None
                     if inertial:
                         relaxation = np.broadcast_to(tau, (len(ids), 1))[i, 0]
-                        target = vel[i] + relaxation*np.broadcast_to(gravity, vel.shape)[i]
+                        target = equilibrium[i]
                         gain = -np.expm1(-width*fraction[i]/relaxation)
                         incident = initial_speed[i] + gain*(target-initial_speed[i])
 
@@ -1004,7 +1028,8 @@ def _track(a, flow, patches, boundaries, observer, seeds):
                         report(patch, np.array([i]), np.array([1-left/width]), point[None, :])
 
                     trial[i], outgoing, remaining[i] = boundaries.after_rebound(
-                        faces[i], pos, incident, target, relaxation, (1-fraction[i])*width, later)
+                        faces[i], pos, incident, target, relaxation, (1-fraction[i])*width, later,
+                        curved=curved)
                     if inertial:
                         speed[i] = outgoing
             trial, ids = trial[remaining], ids[remaining]
@@ -1062,6 +1087,8 @@ if __name__ == "__main__":
     parser.add_argument("--dt", required=True, type=float)
     parser.add_argument("--integrator", choices=("start", "midpoint"), default="start",
                         help="evaluate normal-mode inertial coefficients at start (default) or predicted midpoint")
+    parser.add_argument("--contact-path", choices=("curve", "chord"),
+                        help="normal inertial boundary search: exponential curve (default) or legacy chord")
     model = parser.add_mutually_exclusive_group()
     model.add_argument("--diameter", type=float, help="enable spherical droplet drag, diameter in m")
     model.add_argument("--tau", type=float, default=0, help="Stokes relaxation time in seconds")
@@ -1142,6 +1169,8 @@ if __name__ == "__main__":
         args.gravity = (0, 0, -9.81) if args.diameter is not None else (0, 0, 0)
     if args.integrator == "midpoint" and (args.parcel_tracking or (args.diameter is None and args.tau <= 0)):
         parser.error("--integrator midpoint requires normal tracking with --diameter or positive --tau")
+    if args.contact_path and (args.parcel_tracking or (args.diameter is None and args.tau <= 0)):
+        parser.error("--contact-path requires normal tracking with --diameter or positive --tau")
     fallbacks = run(args)
     if args.integrator == "midpoint":
         print(f"midpoint_fallbacks={fallbacks}")

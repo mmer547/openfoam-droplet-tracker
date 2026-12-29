@@ -69,6 +69,10 @@ def prepare(config, *, for_defaults=False):
         raise ValueError("時間積分の方法を選択してください。")
     if config["engine"] == "parcel" and integrator == "midpoint":
         raise ValueError("セル面追跡では中点評価を使用できません。")
+    if config.get("contact_path", "curve") not in ("curve", "chord"):
+        raise ValueError("境界との交差判定の方法を選択してください。")
+    if config["engine"] == "parcel" and "contact_path" in config:
+        raise ValueError("セル面追跡では境界との交差判定の方法を変更できません。")
     inlet_interaction = config.get("inlet_interaction", "escape")
     if inlet_interaction not in ("escape", "rebound"):
         raise ValueError("入口に戻った液滴の扱いを選択してください。")
@@ -357,6 +361,8 @@ def record_groups(config, path, progress, groups, flow, marker, workers, cache):
                    tangential_damping=config.get("tangential_damping", 0.),
                    rebound_inlet=config["inlet"] if inlet_interaction == "rebound" else None)
     model = config.get("contact_model", "radius-slide") if config["engine"] == "vtk" and walls else "point"
+    if config["engine"] != "parcel":
+        config.setdefault("contact_path", "curve")
     if "sources" in config:
         check_positions(config, groups, flow, patches, walls, model)
     # Original geometry is for display only. Build a locator just for the
@@ -390,6 +396,7 @@ def record_groups(config, path, progress, groups, flow, marker, workers, cache):
                 count=group["count"], diameter=group["diameter_um"]*1e-6, liquid_density=config["rho"],
                 gas_density=config["gas"], gas_viscosity=config["mu"], gas_nu=config["nu"],
                 gravity=config["gravity"], integrator=config.get("integrator", "start"),
+                contact_path=config.get("contact_path"),
                 initial_velocity=source.get("velocity"), tau=0., parcel_tracking=config["engine"] == "parcel",
                 output=None, flow_csv=None, track_interval=None)
             fallbacks = 0

@@ -52,7 +52,7 @@ def main():
         root = Path(folder)
         case = config(make_case(root/"case"))
         ids = count()
-        compare_time("VTK", lambda m: calculate(dict(case, integrator=m, workers=1),
+        compare_time("VTK", lambda m: calculate(dict(case, integrator=m, contact_path="chord", workers=1),
                                                 root/f"{next(ids)}.drops"))
 
 

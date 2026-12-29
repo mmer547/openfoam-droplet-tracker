@@ -133,7 +133,7 @@ function preview() {
         : "1 個の追跡粒子を 1 滴として計算します。";
     $("durationHelp").textContent = m==="rate" ? "一定流量で投入します。0 s は指定できません。" : "0 s で一括投入、正の値で均等に連続投入します。";
     $("sampling").hidden=$("workers").disabled=$("cellCache").disabled=$("engine").value!=="vtk";
-    $("integration").hidden=$("integrator").disabled=$("engine").value==="parcel";
+    $("integration").hidden=$("integrator").disabled=$("contactPath").disabled=$("engine").value==="parcel";
     $("integratorHelp").hidden=$("integrator").value!=="midpoint";
     $("engineHelp").textContent = $("engine").value==="vtk" ? "液滴の半径を考慮して壁面との接触を判定します。定常計算は最終保存場を固定し、非定常計算は保存時刻間を補間します。"
         : "事前に exportCellPoint での出力が必要です。" + ($("engine").value==="parcel" ? " 固定した1時刻のみ使用できます。" : "");
@@ -355,7 +355,7 @@ function settings() {
         for(const r of data) delete r.count;
     }
     return {...c,wall:$("wall").value,engine:$("engine").value,mode:mode(),
-        ...($("engine").value==="parcel"?{}:{integrator:$("integrator").value}),
+        ...($("engine").value==="parcel"?{}:{integrator:$("integrator").value,contact_path:$("contactPath").value}),
         workers:Number($("workers").value),cell_cache_size:$("cellCache").value==="" ? 0 : number("cellCache"),
         amount:$("amount").value==="" ? null : number("amount"),inlet_interaction:$("inletInteraction").value,
         restitution:number("restitution"),tangential_damping:number("damping"),
@@ -458,6 +458,7 @@ async function openResult(name) {
         ? "半径を考慮" : "点粒子";
     const inlet=s.inlet_interaction==="rebound" ? "反発" : "流出";
     const integration=s.engine==="parcel" ? "" : "　時間積分 "+(s.integrator==="midpoint"?"中点評価":"始点評価");
+    const path=s.engine==="parcel" ? "" : "　境界との交差判定 "+(s.contact_path==="curve"?"曲線":"線分");
     const coeffs=wall==="反発" || inlet==="反発" ? "　e = "+(s.restitution??1)+"、μ = "+(s.tangential_damping??0) : "";
     const conditions=[s.sources?s.sources.length+" 領域":unit[s.mode]+(s.track_all?"（全滴追跡）":""),"液体密度 "+s.rho+" kg/m³",
         "壁 "+wall+"（"+contact+"）","入口 "+(s.inlet?inlet:"指定なし"),coeffs.trim(),field];
@@ -475,7 +476,7 @@ async function openResult(name) {
     $("params").textContent=[
         name+"　"+s.case,
         "入口 "+(s.inlet?s.inlet+"（"+inlet+"）":"指定なし")+"　出口 "+s.outlets.join(", ")+"　壁 "+s.walls.join(", ")+"（"+wall+"）"+coeffs,
-        "追跡 "+s.engine+" / sphereDrag"+integration+"　壁面判定 "+contact+samplingText(s),
+        "追跡 "+s.engine+" / sphereDrag"+integration+"　壁面判定 "+contact+path+samplingText(s),
         gasText(s.gas_properties || {}, s.gas, s.mu),
         "重力 "+s.gravity.join(" ")+" m/s²",
         "追跡 "+s.start+" ～ "+s.end+" s　刻み "+s.dt+" s　保存 "+s.stride+" ステップごと　乱数シード "+s.seed+" から順番",
@@ -519,6 +520,7 @@ function applySettings(s) {
     }
     $("restitution").value=s.restitution??1;
     $("integrator").value=s.integrator??"start";
+    $("contactPath").value=s.contact_path??(s.engine==="parcel"?"curve":"chord");
     $("workers").value=s.workers??0;
     $("cellCache").value=s.cell_cache_size||"";
     $("damping").value=s.tangential_damping??0;

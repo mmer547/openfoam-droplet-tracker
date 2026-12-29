@@ -152,6 +152,40 @@ class ParcelTrackingTests(unittest.TestCase):
         self.assertEqual([e[0] for e in events], [1])
         np.testing.assert_allclose(end, [2., .6, .3])
 
+    def test_turn_outside_empty_bin_with_individual_step_widths(self):
+        b = Boundaries({"walls": self.data.patch_surface("walls")}, {"walls"}, set())
+        start = np.array([[.55, .7, .3], [.55, .84, .3], [.55, .9, .3]])
+        v = np.broadcast_to([0., 1., 0.], start.shape)
+        tau = np.array([[1.], [.5], [.25]])
+        widths = tau*1.59362426004  # All three trajectories return to the starting bin.
+        end = start - v*(widths+2*tau*np.expm1(-widths/tau))
+        self.assertEqual(len(b.grid.candidates(start, end)), 0)
+        faces, u = b.stop_at_contact(start, end, v, -v, tau, widths, curved=True)
+        np.testing.assert_array_equal(faces >= 0, [True, False, False])
+        self.assertAlmostEqual(u[0]*widths[0, 0], .578316489072508, delta=1e-13)
+        np.testing.assert_allclose(end[0], [.55, 1., .3], atol=1e-14, rtol=0)
+
+    def test_first_wall_precedes_outlet_and_rebound_hits_outlet_in_same_step(self):
+        # The outlet precedes the wall in patch order, but is reached later.
+        patches = {name: self.data.patch_surface(name) for name in ("outlet", "walls")}
+        b = Boundaries(patches, {"walls"}, {"outlet"})
+        start = np.array([[1.7, .9, .3]])
+        v = np.array([[1., 1., 0.]])
+        end = start - np.expm1(-.5)*v
+        faces, fractions = b.stop_at_contact(start, end, v, np.zeros_like(v), 1., .5, curved=True)
+        self.assertEqual(b.patch_ids[faces[0]], 1)
+        self.assertAlmostEqual(.5*fractions[0], -np.log(.9), delta=1e-14)
+        np.testing.assert_allclose(end[0], [1.8, 1., .3], atol=1e-14, rtol=0)
+        events = []
+        pos, _, live = b.after_rebound(
+            faces[0], end[0], .9*v[0], np.zeros(3), 1., .5*(1-fractions[0]),
+            lambda patch, remaining, point: events.append((patch, .5-remaining)))
+        self.assertFalse(live)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0][0], 0)
+        self.assertAlmostEqual(events[0][1], -np.log(.7), delta=1e-14)
+        np.testing.assert_allclose(pos, [2., .8, .3], atol=1e-14, rtol=0)
+
     def test_run_reflects_on_automatic_wall_and_keeps_particle_active(self):
         case = Path(self.data.directory)
         mesh = case/"constant/polyMesh"

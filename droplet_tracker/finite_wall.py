@@ -9,13 +9,14 @@ from track_particles import Boundaries, sample_surface
 class SlidingWall(Boundaries):
     """Keep sustained contact when a second wall is hit in the same step."""
 
-    def after_rebound(self, face, pos, velocity, equilibrium, tau, remaining, report):
+    def after_rebound(self, face, pos, velocity, equilibrium, tau, remaining, report, *, curved=True):
         normal = self.normals[face]/np.linalg.norm(self.normals[face])
         if (tau is not None and remaining > 0 and abs(velocity @ normal)*remaining <= self.hit_tolerance
                 and equilibrium @ normal > 0):
             equilibrium = equilibrium - (equilibrium @ normal)*normal
             velocity = velocity - (velocity @ normal)*normal
-        return super().after_rebound(face, pos, velocity, equilibrium, tau, remaining, report)
+        return super().after_rebound(face, pos, velocity, equilibrium, tau, remaining, report,
+                                     curved=curved)
 
 
 def contact_boundaries(patches, walls, outlets, args, model, **options):

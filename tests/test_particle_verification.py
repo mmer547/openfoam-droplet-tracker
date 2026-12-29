@@ -40,7 +40,7 @@ class Unbounded:
     patch_ids = np.empty(0, dtype=int)
     rebound_patches = []
 
-    def first_faces(self, start, end):
+    def stop_at_contact(self, start, end, velocity, target, tau, width, *, curved):
         return np.full(len(start), -1), np.full(len(start), np.inf)
 
 
@@ -246,10 +246,10 @@ class ContactTests(unittest.TestCase):
         s = t/self.tau
         return self.g*self.tau**2 * (-2*math.expm1(-s)-s)
 
-    def launch(self, wall, radius, gaps, dt):
+    def launch(self, wall, radius, gaps, dt, **settings):
         seeds = [[.00025, -.0001, -radius-gap] for gap in gaps]
         return track(np.zeros_like, seeds, .002, dt, boundary=wall, tau=self.tau,
-                     gravity=[0., 0., -self.g], initial_velocity=[0., 0., self.g*self.tau])
+                     gravity=[0., 0., -self.g], initial_velocity=[0., 0., self.g*self.tau], **settings)
 
     def test_midpoint_does_not_sample_through_wall_or_end_neighbour_early(self):
         def gas(xyz):
@@ -285,7 +285,7 @@ class ContactTests(unittest.TestCase):
         for radius in (0., 6e-6):
             with self.subTest(radius=radius):
                 wall = ceiling(radius, wall_interaction="stick")
-                result = self.launch(wall, radius, [gap], .0005)
+                result = self.launch(wall, radius, [gap], .0005, contact_path="chord")
                 self.assertFalse(result.events)
                 self.assertEqual(set(result.active), {0})
                 self.assertAlmostEqual(result.active[0][2], self.rise(.002)-gap-radius, delta=1e-15)
@@ -306,10 +306,7 @@ class ContactTests(unittest.TestCase):
                     else:
                         right = mid
                 exact = (left+right)/2
-                previous = math.inf
                 for step_us in (500, 250, 125, 62.5, 31.25, 15.625, 7.8125):
-                    if gap == 2.943e-6 and step_us == 500:  # separate legacy test above
-                        continue
                     with self.subTest(radius=radius, gap=gap, step_us=step_us):
                         dt = step_us*1e-6
                         result = self.launch(wall, radius, [gap, clear], dt)
@@ -318,13 +315,110 @@ class ContactTests(unittest.TestCase):
                         i, status, patch, time, pos = result.events[0]
                         self.assertEqual((i, status, patch), (0, "deposited", "wall"))
                         np.testing.assert_allclose(pos, [.00025, -.0001, -radius], atol=1e-15, rtol=0)
-                        # Use the independent chord estimate as an upper error bound.
+                        self.assertAlmostEqual(time, exact, delta=1e-13)
+                        # Check the legacy mode against linear interpolation
+                        # on the original step, including the missed contact.
+                        legacy = self.launch(wall, radius, [gap, clear], dt, contact_path="chord")
                         t = math.floor(exact/dt)*dt
-                        chord = t + dt*(gap-self.rise(t))/(self.rise(t+dt)-self.rise(t))
-                        error = abs(time-exact)
-                        self.assertLessEqual(error, abs(chord-exact)+1e-13)
-                        self.assertLessEqual(error, previous+1e-13)
-                        previous = error
+                        if self.rise(t+dt) < gap:
+                            self.assertFalse(legacy.events)
+                        else:
+                            chord = t + dt*(gap-self.rise(t))/(self.rise(t+dt)-self.rise(t))
+                            self.assertEqual(len(legacy.events), 1)
+                            self.assertAlmostEqual(legacy.events[0][3], chord, delta=1e-13)
+
+    def test_inclined_wall_with_individual_turns_and_near_misses(self):
+        plane = vtk.vtkPlaneSource()
+        plane.SetOutputPointsPrecision(vtk.vtkAlgorithm.DOUBLE_PRECISION)
+        plane.SetNormal(.3, -.4, .5)
+        plane.Update()
+        n = np.array(plane.GetNormal())
+        tangent = np.cross(n, [1., 0., 0.])
+        wall = Boundaries({"wall": triangles(plane.GetOutput())}, {"wall"}, set(), "stick")
+        rng = np.random.default_rng(31415)
+        shape = (2048, 1)
+        tau = 10**rng.uniform(-4, -2, shape)
+        h = tau*rng.uniform(1.1, 3.8, shape)
+        hit = tau*rng.uniform(.1, .6, shape)
+        v = n + rng.uniform(-1, 1, shape)*tangent
+        target = -n + rng.uniform(-1, 1, shape)*tangent
+
+        def displacement(t):
+            return target*t - tau*(v-target)*np.expm1(-t/tau)
+
+        # Place the origin on each trajectory before its normal turning
+        # point, then move the apex 1 nm to the fluid side for a clear miss.
+        start = -displacement(hit)
+        end = start + displacement(h)
+        faces, fraction = wall.stop_at_contact(start, end, v, target, tau, h, curved=True)
+        self.assertTrue((faces >= 0).all())
+        np.testing.assert_allclose(fraction[:, None]*h, hit, atol=1e-13, rtol=0)
+        np.testing.assert_allclose(end, 0., atol=1e-13, rtol=0)
+        start = -displacement(tau*math.log(2)) - n*1e-9
+        end = start + displacement(h)
+        faces, _ = wall.stop_at_contact(start, end, v, target, tau, h, curved=True)
+        self.assertTrue((faces < 0).all())
+
+    def test_predictor_cannot_skip_a_wall_crossed_before_half_step(self):
+        wall = ceiling(0., wall_interaction="stick")
+        result = self.launch(wall, 0., [2.943e-6, 3.1392e-6], .002, integrator="midpoint")
+        self.assertEqual(result.fallbacks, 1)
+        self.assertEqual(set(result.active), {1})
+        self.assertEqual(len(result.events), 1)
+        self.assertAlmostEqual(result.events[0][3], .000578316489072508, delta=1e-13)
+
+    def test_curved_contact_is_on_finite_triangle_and_uses_actual_time(self):
+        wall = ceiling(0., .0005, wall_interaction="stick")
+        # Both trajectories cross the infinite plane. The second moves
+        # past the rim before it reaches the ceiling.
+        seeds = [[x, 0., -2.943e-6] for x in (-.0002, 0.)]
+        result = track(lambda x: np.broadcast_to([1., 0., 0.], x.shape), seeds,
+                       .001, .001, boundary=wall, tau=self.tau,
+                       gravity=[0., 0., -self.g], initial_velocity=[1., 0., self.g*self.tau])
+        self.assertEqual(set(result.active), {1})
+        self.assertEqual(len(result.events), 1)
+        i, status, patch, time, pos = result.events[0]
+        self.assertEqual((i, status, patch), (0, "deposited", "wall"))
+        self.assertAlmostEqual(time, .000578316489072508, delta=1e-13)
+        np.testing.assert_allclose(pos, [time-.0002, 0., 0.], atol=1e-15, rtol=0)
+
+    def test_return_from_wall_and_tangential_departure(self):
+        wall = ceiling(0., wall_interaction="stick")
+        # The particle first travels into the fluid and returns to z=0.
+        # t/tau solves s = 2 (1 - exp(-s)) on the nonzero branch.
+        result = track(np.zeros_like, [[0., 0., 0.]], .002, .002, boundary=wall,
+                       tau=self.tau, gravity=[0., 0., self.g],
+                       initial_velocity=[0., 0., -self.g*self.tau])
+        self.assertEqual(len(result.events), 1)
+        self.assertAlmostEqual(result.events[0][3]/self.tau, 1.59362426004, delta=1e-11)
+        result = track(np.zeros_like, [[0., 0., 0.]], .002, .002, boundary=wall,
+                       tau=self.tau, gravity=[0., 0., -self.g], initial_velocity=[.2, 0., 0.])
+        self.assertFalse(result.events)
+        self.assertLess(result.active[0][2], 0.)
+
+    def test_decelerating_oblique_impact_and_remaining_flight(self):
+        start = np.array([.001, -.003, -.001])
+        tau, end = .01, .004
+        for radius in (0., 50e-6):
+            stick = ceiling(radius, .1, wall_interaction="stick")
+            for degrees in (0, 30, 60, 80):
+                angle = math.radians(degrees)
+                v = 2*np.array([.8*math.sin(angle), .6*math.sin(angle), math.cos(angle)])
+                settings = dict(tau=tau, initial_velocity=v)
+                travel = (.001-radius)/v[2]
+                exact_t = -tau*math.log1p(-travel/tau)
+                contact = start + travel*v
+                result = track(np.zeros_like, [start], end, end, boundary=stick, **settings)
+                self.assertEqual(len(result.events), 1)
+                self.assertAlmostEqual(result.events[0][3], exact_t, delta=1e-14)
+                np.testing.assert_allclose(result.events[0][4], contact, rtol=0, atol=1e-14)
+                for e, damping in ((1., 0.), (.8, .25), (.4, .8), (0., .5)):
+                    with self.subTest(radius=radius, degrees=degrees, e=e, damping=damping):
+                        wall = ceiling(radius, .1, restitution=e, tangential_damping=damping)
+                        result = track(np.zeros_like, [start], end, end, boundary=wall, **settings)
+                        outgoing = v*math.exp(-exact_t/tau)*np.array([1-damping, 1-damping, -e])
+                        expected = contact - tau*math.expm1(-(end-exact_t)/tau)*outgoing
+                        np.testing.assert_allclose(result.active[0], expected, rtol=0, atol=1e-14)
 
     def test_oblique_impacts_on_stationary_plane(self):
         start = np.array([.001, -.003, -.001])

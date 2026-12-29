@@ -128,6 +128,29 @@ class DropletResultsTests(unittest.TestCase):
                 jobs.defaults({"settings": dict(c, **change)})
         self.assertEqual(jobs.defaults({})["integrator"], "midpoint")
 
+    def test_contact_path_defaults_validation_and_offline_results(self):
+        jobs = Jobs(self.folder)
+        config = dict(self.config, inlet_interaction="escape", velocity=[1., 0., -10.],
+                      end=.1, duration=0., rows=[dict(diameter=2000, count=24)])
+        jobs.defaults({"settings": dict(config, contact_path="chord")})
+        self.assertEqual(jobs.defaults({})["contact_path"], "chord")
+        for settings in (dict(contact_path="other"), dict(contact_path="curve", engine="parcel")):
+            with self.assertRaisesRegex(ValueError, "交差判定"):
+                prepare(dict(config, **settings))
+        paths = [self.folder/(name+".drops") for name in ("default", "curve", "chord")]
+        calculate(config, paths[0])
+        calculate(dict(config, contact_path="curve"), paths[1])
+        calculate(dict(config, contact_path="chord"), paths[2])
+        (self.folder/"case").rename(self.folder/"offline")
+        for path, name in zip(paths, ("curve", "curve", "chord")):
+            self.assertEqual(json.loads(read_result(path, "summary"))["contact_path"], name)
+        np.testing.assert_array_equal(points(paths[0], 0), points(paths[1], 0))
+        # Sort by particle ID before comparing terminal times.
+        def times(path):
+            rows = points(path, 0)
+            return rows[rows[:, 5].argsort(), 6]
+        self.assertTrue(np.any(times(paths[1]) < times(paths[2])))
+
     def test_midpoint_at_individual_times_uses_local_gas_and_buoyancy(self):
         case = self.folder/"case"
         (case/"1").mkdir()

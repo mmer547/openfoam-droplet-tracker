@@ -26,6 +26,7 @@ python track_particles.py case/case.foam seeds.csv tracks.csv \
 |---|---|---|
 | 保存した気流場で液滴を追跡する | `--diameter d` | 既定は VTK 補間と `sphereDrag` |
 | 通常モードで中点評価を使う | `--integrator midpoint` | `--diameter` または正の `--tau` が必要。既定は `--integrator start` |
+| 旧版と同じ線分で境界との交差を判定する | `--contact-path chord` | 通常モードの `--diameter` または正の `--tau` で使用。既定は `--contact-path curve` |
 | 以前の抗力相関を使う | `--diameter d --drag-model schiller-naumann` | 通常モードで使用 |
 | cellPoint 補間を使う | `--cell-point` | 事前処理が必要。複数の保存時刻に対応 |
 | OpenFOAM v2606 と比較する | `--parcel-tracking --diameter d` | 事前処理が必要。1 時刻の固定場と `sphereDrag` を使用 |
@@ -69,6 +70,8 @@ exportCellPoint -case case
 付着率を比較する場合は、同じ乱数種で `--dt` を半分にし、付着率と到達時刻の変化を確認できます。定常計算の `--start` の既定値は 0 s です。それ以外では最初の保存時刻から開始し、保存時刻が複数あれば保存範囲内で追跡します。保存時刻が1つならその場を固定します。
 
 ## 境界と出力の読み方
+
+通常モードの慣性粒子は、既定でステップ内の曲線に沿って壁面、入口、出口への最初の到達時刻を求めます。`--contact-path` は `--integrator` と別に指定できます。どちらの交差判定でも CLI の壁面判定は点粒子です。流体トレーサーと `--parcel-tracking` では `--contact-path` を省略してください。[交差判定の比較](wall-contact-verification.md)に天井への到達時刻を示します。
 
 ParaView で `.vtp` または `.vtk` を開くと粒子ごとに 1 本の軌跡が表示されます。`time` は各点の時刻（s）、`particle_id` は投入時に割り当てた ID です。CSV では各行が 1 粒子の 1 記録点に対応します。
 
