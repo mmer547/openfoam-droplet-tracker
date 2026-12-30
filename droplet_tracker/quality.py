@@ -188,13 +188,19 @@ def audit(path, *, deep=True, poll=lambda: None):
     require(times and times[0] > s["start"] and all(a < b for a, b in zip(times, times[1:]))
             and times[-1] == s["end"], "coverage", "Invalid saved time range")
     require(s["outlets"] and len(set(s["outlets"])) == len(s["outlets"])
-            and set(s["outlets"]).issubset(s["patches"]), "outlets", "Invalid outlet list")
+            and set(s["outlets"]).issubset(s["patches"]) and s.get("inlet") not in s["outlets"]
+            and not set(s["outlets"]).intersection(s["walls"]) and len(set(s["patches"])) == len(s["patches"]),
+            "outlets", "Invalid outlet list")
     planned = injection_groups(s)
     require(planned and len(planned) == len(s["groups"]), "plan", "Group count mismatch")
     labels = columns(s)
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
         if deep:
             require(db.execute("PRAGMA quick_check").fetchone() == ("ok",), "sqlite", "Invalid database")
+            extra = db.execute("SELECT 1 FROM points WHERE g NOT BETWEEN 0 AND ? OR frame NOT BETWEEN ? AND ? "
+                               "OR typeof(g) != 'integer' OR typeof(frame) != 'integer' LIMIT 1",
+                               (len(planned)-1, PARTICLES, len(times)-1)).fetchone()
+            require(not extra, "frames", "Unexpected group or saved frame")
             loads(read_result(path, "geometry"))
         groups = []
         for i, plan in enumerate(planned):

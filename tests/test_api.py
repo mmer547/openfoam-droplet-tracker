@@ -94,12 +94,40 @@ class Operations(unittest.TestCase):
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(2) as pool:
             outputs = list(pool.map(api.run, [self.req, self.req]))
-        self.assertEqual(sorted(v.exit_code for v in outputs), [0, 1])
+        self.assertEqual(sorted(v.exit_code for v in outputs), [0, 1], [v.document["errors"] for v in outputs])
         self.assertEqual(self.cli("run", self.file, "--timeout", "0.00001")["exit_code"], 1)
         history.write(self.file, api.derive(self.req, run_id="short", output_dir="short"))
         doc = self.cli("run", self.file, "--timeout", "0.00001")
         self.assertEqual((doc["exit_code"], doc["stop_reason"]), (130, "time_limit"))
         self.assertFalse((self.root/"short/result.drops").exists())
+
+    def test_parallel_separate_outputs(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            other = api.derive(self.req, run_id="other", output_dir="runs/other")
+            outputs = list(pool.map(api.run, [self.req, other]))
+        self.assertEqual([r.exit_code for r in outputs], [0, 0], [r.document["errors"] for r in outputs])
+        self.assertEqual([history.bundle(r.directory)[0]["run_id"] for r in outputs], ["r01", "other"])
+        self.assertEqual(outputs[0].document["metrics"], outputs[1].document["metrics"])
+
+    def test_publication_failure_and_invalid_api_values(self):
+        from droplet_app import catalog
+        write = history.write
+        def fail_report(path, body):
+            if path.name == ".report":
+                raise OSError("disk full")
+            write(path, body)
+        with patch("droplet_tracker.execution.write", side_effect=fail_report):
+            failed = api.run(self.req)
+        self.assertEqual(failed.exit_code, 3)
+        self.assertFalse((failed.directory/"manifest.json").exists())
+        self.assertFalse((failed.directory/"report.json").exists())
+        self.assertEqual(catalog(failed.directory.parent), [])
+        self.assertEqual(catalog(failed.directory), [])
+        for i, value in enumerate((float("nan"), 10**900, -1)):
+            req = api.derive(self.req, run_id=f"bad{i}", output_dir=f"bad{i}")
+            req["parameters"]["time"]["dt_s"] = value
+            self.assertEqual(api.run(req).exit_code, 1)
 
     def test_time_step_comparison(self):
         base = api.run(self.req)

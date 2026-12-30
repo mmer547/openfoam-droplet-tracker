@@ -1,4 +1,5 @@
 """Shared operation lifecycle. Only the child process imports NumPy and VTK."""
+import json
 import math
 import os
 import platform
@@ -155,7 +156,7 @@ class Job:
                 raise RuntimeError(f"Calculation worker exited with {proc.returncode}")
             info = io.read(work/"info.json")
             if operation == "run":
-                (work/"result.drops").rename(self.folder/".completed")
+                history.publish_file(work/"result.drops", self.folder/".completed")
             return info
 
 
@@ -183,20 +184,30 @@ def evidence(result, files, checks, parent_run):
 def publish(job, result, manifest, checks, parent_run):
     folder = job.folder
     job.progress(result["execution_status"])
+    pending = folder/".manifest"
     if manifest is not None:
         io.validate_shape(manifest, io.schema("manifest"))
-        write(folder/"manifest.json", manifest)
+        write(pending, manifest)
     files = []
     for role, name in history.FILES.items():
-        if (folder/name).is_file():
+        source = pending if role == "manifest" else folder/name
+        if source.is_file():
             result["artifacts"].append(dict(role=role, path=name))
-            files.append(dict(path=name, sha256=history.digest(folder/name)))
+            files.append(dict(path=name, sha256=history.digest(source)))
     e = evidence(result, files, checks, parent_run)
     io.validate_shape(e, io.schema("evidence"))
     write(folder/"evidence.json", e)
     result["artifacts"].append(dict(role="evidence", path="evidence.json"))
     io.validate_shape(result, io.schema("report"))
-    write(folder/"report.json", result)
+    write(folder/".report", result)
+    if manifest is not None:
+        history.publish_file(pending, folder/"manifest.json")
+    try:
+        history.publish_file(folder/".report", folder/"report.json")
+    except BaseException:
+        if manifest is not None and not (folder/"report.json").exists():
+            history.publish_file(folder/"manifest.json", pending)
+        raise
     return Outcome(result, folder)
 
 
@@ -279,6 +290,10 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                 job.progress("input")
                 job.poll()
                 io.validate_shape(dict(request), io.schema("request"))
+                try:
+                    json.dumps(request, ensure_ascii=False, allow_nan=False).encode("utf-8")
+                except (TypeError, ValueError, RecursionError) as exc:
+                    raise Invalid(str(exc), "/parameters", "input.json") from exc
                 write(folder/"request.json", request)
                 try:
                     if policy is not None:
@@ -328,7 +343,7 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                                     retry_of=retry_of)
                 except Invalid:
                     raise
-                except (ValueError, OverflowError, OSError) as exc:
+                except (ValueError, OSError, ArithmeticError) as exc:
                     raise Invalid(str(exc), "/parameters") from exc
                 check("input.valid", "Accepted parameters 1.0")
                 write(folder/"resolved_input.json", p)
@@ -345,6 +360,10 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                                 dependencies=deps, criteria=quality.CRITERIA if op != "validate" else ["input checks"])
                 if op == "check":
                     job.progress("audit")
+                    check("scope.external_inputs", "Offline inspection cannot establish current flow identity",
+                          "not_evaluated", False)
+                    if p["scope"] == "drops":
+                        check("scope.history", "No original manifest or checksums verified", "not_evaluated", False)
                     try:
                         q, references = offline(p, job)
                         deps.extend(references)
@@ -376,6 +395,7 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                         job.progress("audit")
                         q = quality.audit(folder/".completed", deep=False, poll=job.poll)
                 job.poll()
+                job.progress("saving")
                 if op == "validate":
                     code, reason = 0, "input_valid"
                     check("tracking.interpolation", "Remaining fields and interpolated values checked during run",
@@ -384,6 +404,9 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                     write(folder/"quality.json", q)
                     metrics = quality.metrics(q)
                     check("inventory.balance", f"{len(q['groups'])} groups, {q['frames']} frames")
+                    check("inventory.positions", "All stored particle positions checked" if q["positions_checked"]
+                          else "Use check for independent verification of stored positions",
+                          "passed" if q["positions_checked"] else "not_evaluated", False)
                     check("time.coverage", f"Evaluated through {q['end_s']} s")
                     check("tracking.time_step", "Requires a separate run with a finer step", "not_evaluated", False)
                     if q["outside"]:
@@ -412,7 +435,7 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                 log.write(traceback.format_exc().encode("utf-8"))
             log.write((reason+"\n").encode())
         if code in (0, 2) and op == "run" and (folder/".completed").exists():
-            (folder/".completed").rename(folder/"result.drops")
+            history.publish_file(folder/".completed", folder/"result.drops")
         if manifest:
             selections = {k: info[k] for k in ("steady", "flow_times", "sample_pairs", "gas_properties") if k in info}
             write(folder/"inputs.json", dict(dependencies=manifest["dependencies"], **selections))

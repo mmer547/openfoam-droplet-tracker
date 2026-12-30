@@ -15,19 +15,22 @@ FILES = {"request": "request.json", "resolved_input": "resolved_input.json", "in
          "log": "run.log", "manifest": "manifest.json", "issues": "issues.json"}
 
 
+def publish_file(pending, path, *, replace=False):
+    # Windows readers can temporarily deny a rename even after the writer closed.
+    for delay in (.005, .01, .02, .04, .08, .16, None):
+        try:
+            return pending.replace(path) if replace else pending.rename(path)
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
 def write(path, data):
     pending = path.with_name("."+uuid.uuid4().hex+".tmp")
     try:
         pending.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2)+"\n", encoding="utf-8")
-        # On Windows a GUI or progress reader can briefly hold the previous file open.
-        for delay in (.005, .01, .02, .04, .08, None):
-            try:
-                pending.replace(path)
-                break
-            except PermissionError:
-                if delay is None:
-                    raise
-                time.sleep(delay)
+        publish_file(pending, path, replace=True)
     finally:
         pending.unlink(missing_ok=True)
 

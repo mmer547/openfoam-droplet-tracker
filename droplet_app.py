@@ -112,7 +112,7 @@ def result_path(folder, name):
             not path.resolve().is_relative_to(folder.resolve())):
         raise ValueError("結果が見つかりません。")
     report = None
-    if "/" in name or (name == "result.drops" and (folder/"report.json").exists()):
+    if "/" in name or (name == "result.drops" and any((folder/f).exists() for f in ("report.json", "progress.json"))):
         report = contracts.read(path.parent/"report.json")
         contracts.validate_shape(report, contracts.schema("report"))
         if (report["tool"] != contracts.TOOL or report["operation"] != "run" or report["exit_code"] not in (0, 2)
@@ -267,7 +267,7 @@ class Jobs:
             self.status["stage"] = body["stage"]
             if "time_s" in monitors:
                 self.status.update(group=monitors["group"]["value"], time=monitors["time_s"]["value"])
-            if body["stage"] in ("completed", "failed", "cancelled", "rejected"):
+            if body["stage"] in ("saving", "completed", "failed", "cancelled", "rejected"):
                 self.status["state"] = "saving"
 
     def run(self, request):

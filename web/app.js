@@ -737,8 +737,12 @@ function conditionDiff(a,b) {
         }
     }
     for(const k of keys) compare(a[k],b[k],k,k);
-    const inject=s=>s.sources||[{rows:s.rows,mode:s.mode,velocity:s.velocity,track_all:s.track_all,amount:s.amount}];
-    compare(inject(a),inject(b),"sources","領域");
+    const inject=s=>s.sources||[{id:"s1",shape:"inlet",rows:s.rows,mode:s.mode,velocity:s.velocity,track_all:s.track_all,amount:s.amount}];
+    const oldSources=inject(a), newSources=inject(b);
+    for(let i=0;i<Math.max(oldSources.length,newSources.length);i++) {
+        const src=newSources[i]||oldSources[i];
+        compare(oldSources[i],newSources[i],"source","領域 "+(i+1)+" ("+(src.id||src.name)+")");
+    }
     return lines.length ? "条件差（A → B）\n"+lines.join("\n") : "記録済みの比較項目に差はありません。";
 }
 

@@ -69,3 +69,23 @@ class Inventory(unittest.TestCase):
         q = quality.audit(self.path)
         self.assertEqual(q["groups"][1]["final"]["injected"]["tracked"], 0)
         self.assertEqual(q["totals"]["active"]["tracked"], 0)
+
+    def test_legacy_without_inlet_column_and_unknown_frames(self):
+        calculate(config(self.marker), self.path)
+        summary = api.read_result(self.path)
+        self.assertEqual(summary["version"], 2)
+        summary.pop("version")
+        summary.pop("inlet_interaction")
+        for g in summary["groups"]:
+            for row in g["inventory"]:
+                self.assertEqual(row.pop(), 0)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE metadata SET value=? WHERE key='summary'",
+                       (zlib.compress(json.dumps(summary).encode()),))
+            db.commit()
+            self.assertNotIn("inlet_escape", quality.audit(self.path)["totals"])
+            self.assertNotIn(b"inlet_escape", api.read_result(self.path, "inventory"))
+            db.execute("INSERT INTO points VALUES(0, 999, ?)", (b"",))
+            db.commit()
+        with self.assertRaises(quality.Violation):
+            quality.audit(self.path)
