@@ -302,7 +302,7 @@ class Recorder:
         self.save(PARTICLES, records.tobytes())
 
 
-def calculate(config, path, progress=lambda group, t: None):
+def calculate(config, path, progress=lambda group, t: None, *, diagnostics=None):
     """Run in a worker process. Only this process needs NumPy, VTK and the case."""
     from track_particles import CellPointFlow, Flow
     marker = Path(config["case"]).resolve(strict=True)
@@ -323,7 +323,15 @@ def calculate(config, path, progress=lambda group, t: None):
     flow = Flow(marker, cache, workers) if config["engine"] == "vtk" else CellPointFlow(marker)
     with closing(flow):
         flow.enable_gas_fields(properties)
-        return record_groups(config, path, progress, groups, flow, marker, workers, cache)
+        if diagnostics is not None:
+            flow.sample_pairs = set()
+        summary = record_groups(config, path, progress, groups, flow, marker, workers, cache)
+        if diagnostics is not None:
+            if config["engine"] == "parcel":
+                flow.sample_pairs.add((0, 0))
+            diagnostics.update(sample_pairs=[[float(flow.times[a]), float(flow.times[b])]
+                                             for a, b in sorted(flow.sample_pairs)])
+        return summary
 
 
 def check_positions(config, groups, flow, patches, walls, model):
@@ -371,13 +379,31 @@ def record_groups(config, path, progress, groups, flow, marker, workers, cache):
     bounds = [(max if i % 2 else min)(axis) for i, axis in enumerate(zip(*bounds))]
     boundaries = Boundaries(patches, walls, set(outlets), **options) if model == "point" else None
     start, end, dt = (config[k] for k in ("start", "end", "dt"))
+    if len(flow.times) > 1 and (start < flow.times[0] or end > flow.times[-1]):
+        raise ValueError("追跡期間が保存時刻の範囲外です。")
+    if config["engine"] == "parcel" and len(flow.times) != 1:
+        raise ValueError("セル面追跡には1時刻の固定場が必要です。")
     stride = max(1, math.ceil(config["interval"]/dt - 1e-10))
     frames = math.ceil(((end-start)/dt-1e-9)/stride)
-    times = [start+i*stride*dt for i in range(1, frames)] + [end]
-    summary = dict(config, groups=groups, times=times, stride=stride, walls=sorted(walls), contact_model=model,
+    summary = dict(config, groups=groups, stride=stride, walls=sorted(walls), contact_model=model,
                    workers_used=workers, cache_used=cache,
                    flow_times=flow.times.tolist(), steady=getattr(flow, "steady", False),
                    patches=list(patches), case=str(marker), bounds=bounds, version=3 if "sources" in config else 2)
+    if path is None:
+        # Validate geometry and the first field without advancing or storing any particles.
+        flow.sample_values(0)
+        if config["engine"] == "parcel":
+            from .parcel_tracking import ParcelTracker
+            ParcelTracker(flow.sampler, boundaries.names, 1, groups[0]["diameter_um"]*1e-6,
+                          config["rho"], config["gas"], config["mu"], config["gravity"], 1.)
+        if model != "point":
+            from .finite_wall import contact_boundaries
+            for group in groups:
+                if group["count"]:
+                    args = SimpleNamespace(diameter=group["diameter_um"]*1e-6, patch=config["inlet"])
+                    contact_boundaries(patches, walls, set(outlets), args, model, **options)
+        return summary
+    summary["times"] = [start+i*stride*dt for i in range(1, frames)] + [end]
     with closing(sqlite3.connect(path)) as db:
         db.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value BLOB)")
         db.execute("CREATE TABLE points (g INTEGER, frame INTEGER, data BLOB, PRIMARY KEY(g,frame))")

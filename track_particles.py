@@ -243,6 +243,8 @@ class Flow:
         return self.sample_cache[index]
 
     def _sample_between(self, lower, upper, weight, xyz):
+        if getattr(self, "sample_pairs", None) is not None:
+            self.sample_pairs.add((int(lower), int(upper)))
         if self.sampler is None:
             size = capacity(self.cell_cache_size, self.workers, 0)
             local = CellSampler(self.field(lower), size)
