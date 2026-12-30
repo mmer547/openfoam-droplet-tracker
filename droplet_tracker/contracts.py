@@ -2,6 +2,7 @@
 import json
 import math
 import re
+import sys
 from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
@@ -96,6 +97,8 @@ def validate_shape(value, rule, path="", root=None):
             if key not in value:
                 raise Invalid(f"Missing {key}", path+"/"+escape(key), "input.required")
         for key, v in value.items():
+            if not isinstance(key, str):
+                fail("expected JSON object keys")
             sub = path+"/"+escape(key)
             if "propertyNames" in rule:
                 validate_shape(key, rule["propertyNames"], sub, root)
@@ -121,7 +124,8 @@ def validate_shape(value, rule, path="", root=None):
         if "pattern" in rule and not re.search(rule["pattern"], value):
             fail("invalid text")
     if type(value) in (float, int):
-        if not math.isfinite(value) or not rule.get("minimum", -math.inf) <= value <= rule.get("maximum", math.inf):
+        if not -sys.float_info.max <= value <= sys.float_info.max or not (
+                rule.get("minimum", -math.inf) <= value <= rule.get("maximum", math.inf)):
             fail("number out of range")
         if value <= rule.get("exclusiveMinimum", -math.inf):
             fail("expected a positive number")

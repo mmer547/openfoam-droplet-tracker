@@ -48,6 +48,8 @@ class Outcome:
 
 
 def intake(message, tracking_id=None):
+    if not isinstance(tracking_id, str) or not io.IDENTIFIER.fullmatch(tracking_id):
+        tracking_id = None
     return Outcome(dict(schema_version="1.1", kind="intake_error", tool=TOOL, tracking_id=tracking_id or None,
                         exit_code=1, code="input.intake", message=str(message) or "Unreadable request",
                         hint="UTF-8 JSON、版、識別子と操作名を確認してください。", retryable=False))
@@ -204,9 +206,12 @@ def offline(p, job):
         raise Invalid("Saved result not found", "/parameters/target")
     previous = None
     if p["scope"] == "bundle":
-        previous, _, _ = history.bundle(target, job.poll)
+        try:
+            previous, _, _ = history.bundle(target, job.poll)
+        except Invalid as exc:
+            raise quality.Violation("bundle", str(exc)) from exc
         target = target/"result.drops"
-    q = quality.audit(target)
+    q = quality.audit(target, poll=job.poll)
     if previous:
         quality.require(dict(q, positions_checked=False) == io.read(target.parent/"quality.json") and quality.metrics(q) == previous["metrics"],
                         "comparison", "Saved quality and metrics disagree")
@@ -236,7 +241,8 @@ def plan(p):
 
 
 def execute(request, operation, *, tracking_id=None, cancel=None, progress=None, timeout=None,
-            invocation="python-api", study=None, policy=None, parent=None, reason=None, overrides=None, retry_of=None):
+            invocation="python-api", study=None, policy=None, parent=None, reason=None, overrides=None,
+            retry_of=None, replay_of=None):
     if not identified(request):
         return intake("Unknown tool, version, identifiers or operation", tracking_id)
     identity = {k: request[k] for k in ("tool", "case_id", "run_id")}
@@ -295,6 +301,20 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                         io.validate_shape(params, io.schema("parameters", op), "/parameters")
                         params = overridden(params, overrides)
                     p = io.normalize(params, op, base)
+                    replay_of = replay_of or getattr(request, "replay_of", None)
+                    if replay_of:
+                        if study is not None or op == "check":
+                            raise Invalid("Replay requires a standalone run or validate request")
+                        try:
+                            old, original, frozen = history.bundle(replay_of, job.poll)
+                        except (ValueError, OSError, KeyError, TypeError) as exc:
+                            raise Invalid(str(exc), code="replay.bundle") from exc
+                        if (p != frozen or identity["case_id"] != old["case_id"] or
+                                identity["run_id"] == old["run_id"] or original["tool_version"] != VERSION):
+                            raise Invalid("Replay requires identical resolved inputs, tool and case with a new run ID",
+                                          "/parameters", "replay.mismatch")
+                        parent_run = old["run_id"]
+                        info["replay_of"] = str(Path(replay_of).resolve())
                     if op != "check":
                         form, paths, details = plan(p)
                         info.update(details)
@@ -337,6 +357,8 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                     job.progress("fingerprint")
                     before = history.stamp(paths)
                     deps.extend(dependencies(paths, job.poll))
+                    if replay_of and deps != original["dependencies"]:
+                        raise Invalid("Replay input files changed", "/parameters/case_file", "replay.dependencies")
                     if study is not None:
                         manifest.update(parent_case_id=parent_manifest["case_id"], changes=changes)
                         if deps != parent_manifest["dependencies"]:
@@ -345,12 +367,14 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                     manifest["environment"] += f" NumPy {info['numpy']} VTK {info['vtk']}"
                     if info.get("paraview"):
                         manifest["environment"] += " ParaView "+info["paraview"]
+                    if replay_of and manifest["environment"] != original["environment"]:
+                        warnings.append(issue("replay.environment", "Runtime versions differ from the original"))
                     if history.stamp(history.case_files(Path(form["case"]), form["engine"])) != before:
                         raise RuntimeError("Input files changed during execution")
                     check("input.preflight", "Mesh, patch, time range and injection checks completed")
                     if op == "run":
                         job.progress("audit")
-                        q = quality.audit(folder/".completed", deep=False)
+                        q = quality.audit(folder/".completed", deep=False, poll=job.poll)
                 job.poll()
                 if op == "validate":
                     code, reason = 0, "input_valid"

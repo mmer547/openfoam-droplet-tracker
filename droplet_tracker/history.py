@@ -113,6 +113,11 @@ def bundle(folder, poll=lambda: None):
     r = docs["report"]
     require(r["operation"] == "run" and r["tool"] == TOOL and r["exit_code"] in (0, 2),
             "bundle", "Expected a completed tracking run")
+    require(r["execution_status"] == docs["progress"]["stage"] == "completed"
+            and r["quality_status"] == ("passed" if r["exit_code"] == 0 else "failed")
+            and r["convergence_status"] == "not_applicable" and r["validation_status"] == "not_evaluated"
+            and r["eligible_for_ranking"] is False and bool(r["errors"]) == bool(r["exit_code"]),
+            "status", "Inconsistent completion, quality or ranking decision")
     for name, doc in docs.items():
         keys = ("tool", "case_id", "run_id") if name in ("progress", "evidence") else (
             "tool", "case_id", "run_id", "operation", "schema_version")
@@ -133,6 +138,9 @@ def bundle(folder, poll=lambda: None):
     for name, checksum in files.items():
         require(digest(local(name), poll) == checksum, "checksum", name)
     checks = {x["code"]: x["status"] for x in e["checks"] if x["required"]}
+    required = {"input.valid", "input.preflight", "time.coverage", "inventory.balance", "quality.outside"}
+    require(required.issubset(checks) and len(checks) == sum(x["required"] for x in e["checks"]),
+            "evidence", "Missing or duplicate required checks")
     require(bool(checks) and (r["quality_status"] != "passed" or set(checks.values()) == {"passed"})
             and (r["quality_status"] != "failed" or "failed" in checks.values()),
             "evidence", "Quality checks disagree with report")

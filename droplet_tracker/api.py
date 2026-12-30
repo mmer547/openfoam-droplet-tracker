@@ -7,6 +7,7 @@ from .comparison import compare_steps, flow_rates
 from .contracts import schema
 from .droplet_results import read_result as _read
 from .execution import Outcome, execute, intake
+from .history import bundle
 from .study import Study
 
 
@@ -31,7 +32,8 @@ def capabilities():
     return dict(schema_version="1.1", tool=io.TOOL, tool_version=io.VERSION, core_schema_versions=["1.0"],
                 operations=list(io.OPERATIONS), schemas=schemas,
                 features=["progress", "intake_error", "evidence", "sha256", "multi_source", "offline_check",
-                          "study", "study.mass", "study.mass_rate", "study.dt_s", "api.compare_steps", "api.flow_rates"],
+                          "study", "study.mass", "study.mass_rate", "study.dt_s", "api.compare_steps", "api.flow_rates",
+                          "replay"],
                 limitations=["Static reconstructed mesh, dilute one-way spherical droplets, sphereDrag",
                              "No evaporation, breakup, coalescence, feedback or stochastic dispersion",
                              "cell and parcel require exportCellPoint. Parcel uses one frozen velocity field.",
@@ -58,6 +60,17 @@ def derive(request, **changes):
 
 def open_study(path, *, parent=None):
     return Study(path, parent=parent)
+
+
+def replay_request(folder, *, operation, run_id, output_dir):
+    """Recover the actual seed, overrides and case location without opening the flow."""
+    if operation not in ("run", "validate"):
+        raise ValueError("Expected run or validate")
+    report, _, p = bundle(folder)
+    req = Request(dict(schema_version="1.0", operation=operation, tool=io.TOOL, case_id=report["case_id"],
+                       run_id=run_id, parameters=p, output_dir=str(output_dir)), Path.cwd())
+    req.replay_of = Path(folder).resolve()
+    return req
 
 
 def check_request(target, *, scope, case_id, run_id, output_dir):

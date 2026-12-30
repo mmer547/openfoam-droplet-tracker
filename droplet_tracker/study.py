@@ -70,7 +70,7 @@ class Study:
     def compare(self, request, p, info, reason, poll):
         allowed(request["operation"] in ("validate", "run") and isinstance(reason, str) and reason.strip(),
                 "A study needs a reason and a tracking request")
-        allowed(digest(self.path) == self.fingerprint, "Study policy changed")
+        allowed(digest(self.path) == self.fingerprint and read(self.path) == self.policy, "Study policy changed")
         try:
             report, m, base = bundle(self.parent, poll)
         except (ValueError, KeyError, OSError, TypeError) as exc:
@@ -98,7 +98,8 @@ class Study:
 
     def reserve(self, request, p, parent, retry_of):
         policy = self.policy
-        signature = json.dumps([self.fingerprint, parent["run_id"], parent["dependencies"]], sort_keys=True)
+        signature = json.dumps([self.fingerprint, parent["run_id"], parent["dependencies"],
+                                digest(self.parent/"resolved_input.json")], sort_keys=True)
         params = json.dumps(p, sort_keys=True)
         op, case, run = (request[k] for k in ("operation", "case_id", "run_id"))
         with closing(sqlite3.connect(self.ledger)) as db, db:
@@ -112,11 +113,12 @@ class Study:
             allowed(signature == original, "Policy or parent changed")
             remaining = policy["max_seconds"]-(now-start)
             allowed(remaining > 0 and now >= start, "Study time limit")
-            rows = db.execute("SELECT run,case_id,operation,params,code,retryable FROM attempts").fetchall()
+            rows = db.execute("SELECT run,case_id,operation,params,code,retryable FROM attempts ORDER BY rowid").fetchall()
             allowed(all(r[0] != run for r in rows), "Repeated run ID")
             allowed(sum(r[4] is None for r in rows) < policy["max_parallel"], "Parallel limit")
             allowed(len({r[1] for r in rows} | {case}) <= policy["max_cases"], "Case limit")
             allowed(all(r[3] == params for r in rows if r[1] == case), "Case ID reused with different inputs")
+            allowed(all(r[1] == case for r in rows if r[3] == params), "New case ID for an existing trial")
             if op == "run":
                 runs = [r for r in rows if r[2] == "run"]
                 allowed(len(runs) < policy["max_attempts"], "Attempt limit")

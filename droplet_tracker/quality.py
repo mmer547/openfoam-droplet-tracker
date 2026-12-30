@@ -156,7 +156,7 @@ def _group(db, s, i, planned, labels, deep):
                 midpoint_fallbacks=g.get("midpoint_fallbacks"))
 
 
-def audit(path, *, deep=True):
+def audit(path, *, deep=True, poll=lambda: None):
     """Check one group at a time. Never open the case recorded in metadata."""
     path = Path(path)
     s = loads(read_result(path, "summary"))
@@ -173,7 +173,10 @@ def audit(path, *, deep=True):
         if deep:
             require(db.execute("PRAGMA quick_check").fetchone() == ("ok",), "sqlite", "Invalid database")
             loads(read_result(path, "geometry"))
-        groups = [_group(db, s, i, plan, labels, deep) for i, plan in enumerate(planned)]
+        groups = []
+        for i, plan in enumerate(planned):
+            poll()
+            groups.append(_group(db, s, i, plan, labels, deep))
     totals = balances(s)
     return dict(profile=PROFILE, end_s=s["end"], frames=len(times), groups=groups, totals=totals,
                 positions_checked=deep, outside=totals["outside"]["tracked"],

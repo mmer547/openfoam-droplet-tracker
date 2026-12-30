@@ -73,6 +73,34 @@ class Operations(unittest.TestCase):
         self.assertEqual(api.run(self.req).exit_code, 1)
         self.assertEqual(contracts.read(self.root/"runs/r01/report.json"), cli)
 
+    def test_replay_and_dependency_change(self):
+        self.req["parameters"]["seed"] = None
+        first = api.run(self.req)
+        replay = api.replay_request(first.directory, operation="run", run_id="redo", output_dir=self.root/"redo")
+        self.assertIsInstance(replay["parameters"]["seed"], int)
+        repeat = api.run(replay)
+        self.assertEqual(repeat.exit_code, 0, repeat.document)
+        self.assertEqual(api.read_result(first.artifact("result")), api.read_result(repeat.artifact("result")))
+        self.assertEqual(contracts.read(repeat.artifact("evidence"))["parent_run_id"], "r01")
+        velocity = self.marker.parent/"0/U"
+        velocity.write_bytes(velocity.read_bytes()+b"\n")
+        pre = api.replay_request(first.directory, operation="validate", run_id="changed", output_dir=self.root/"v")
+        self.assertEqual(api.validate(pre).document["stop_reason"], "replay.dependencies")
+        report = first.directory/"report.json"
+        history.write(report, dict(first.document, eligible_for_ranking=True))
+        self.assertEqual(self.check(first.directory, "bundle", "forged").exit_code, 2)
+
+    def test_output_race_and_timeout(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            outputs = list(pool.map(api.run, [self.req, self.req]))
+        self.assertEqual(sorted(v.exit_code for v in outputs), [0, 1])
+        self.assertEqual(self.cli("run", self.file, "--timeout", "0.00001")["exit_code"], 1)
+        history.write(self.file, api.derive(self.req, run_id="short", output_dir="short"))
+        doc = self.cli("run", self.file, "--timeout", "0.00001")
+        self.assertEqual((doc["exit_code"], doc["stop_reason"]), (130, "time_limit"))
+        self.assertFalse((self.root/"short/result.drops").exists())
+
     def test_time_step_comparison(self):
         base = api.run(self.req)
         half = api.derive(self.req, case_id="half", run_id="half", output_dir="half")

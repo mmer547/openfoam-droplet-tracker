@@ -24,6 +24,7 @@ def command(argv):
     parser.add_argument("--parent")
     parser.add_argument("--reason")
     parser.add_argument("--retry-of")
+    parser.add_argument("--replay-of")
     parser.add_argument("--set", action="append", default=[])
     parser.add_argument("--timeout", type=float)
     parser.add_argument("--json", action="store_true")
@@ -37,7 +38,7 @@ def command(argv):
     request = api.load_request(a.input, tracking_id=a.tracking_id)
     outcome = getattr(api, a.command)(request, tracking_id=a.tracking_id, invocation="cli "+a.command,
                                      policy=a.policy, parent=a.parent, reason=a.reason, retry_of=a.retry_of,
-                                     overrides=a.set, timeout=a.timeout)
+                                     overrides=a.set, timeout=a.timeout, replay_of=a.replay_of)
     return outcome.document, outcome.exit_code
 
 

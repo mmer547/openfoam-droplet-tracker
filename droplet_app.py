@@ -215,8 +215,11 @@ class Jobs:
                                       parameters=dict(parameters, case_file=p["case_file"], seed=p["seed"])), ROOT)
         return request, groups
 
-    def export_request(self, config):
+    def export_request(self, config, operation="run"):
+        if operation not in ("validate", "run"):
+            raise ValueError("検証用または計算用を指定してください。")
         request, _ = self.request(config)
+        request["operation"] = operation
         self.folder.mkdir(parents=True, exist_ok=True)
         path = self.folder/(request["run_id"]+".json")
         with path.open("x", encoding="utf-8") as stream:
@@ -224,7 +227,7 @@ class Jobs:
         args = [sys.executable]
         if Path(sys.executable).stem.lower() == "pvpython":
             args.append("--disable-registry")
-        args.extend(["-m", "droplet_tracker", "run", str(path.resolve()), "--json"])
+        args.extend(["-m", "droplet_tracker", operation, str(path.resolve()), "--json"])
         if sys.platform == "win32":
             def quote(s):
                 return "'"+str(s).replace("'", "''")+"'"
@@ -353,7 +356,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/list":
             return dict(folder=str(jobs.folder), results=catalog(jobs.folder))
         if self.path == "/export":
-            return jobs.export_request(data)
+            return jobs.export_request(data["config"], data["operation"])
         if self.path == "/import":
             return load_conditions(data["path"])
         if self.path == "/plan":

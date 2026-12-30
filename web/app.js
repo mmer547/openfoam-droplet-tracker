@@ -691,16 +691,18 @@ $("importRequest").onclick=handle(async()=>{
     $("exchangeStatus").textContent="条件を読込みました　"+case_id+"　再計算前に「境界・物性を取得」を押してください。";
     caseState("読込済み　入口 "+(config.inlet||"なし")+" ／ 出口 "+config.outlets.join("、"));
 });
-$("exportRequest").onclick=handle(async()=>{
+async function exportConditions(operation) {
     if (!$("setupForm").reportValidity()) return;
     if (!checkedCase) throw Error("先に境界・物性を取得してください。");
-    const data=await api("export",inputs());
+    const data=await api("export",{config:inputs(),operation});
     $("requestPath").value=data.path;
     $("command").value=data.command;
     $("exported").hidden=false;
     if ($("seed").value==="") previewSeed=data.seed;
-    $("exchangeStatus").textContent="保存しました。シード "+data.seed+"。再実行ごとに新しく保存してください。";
-});
+    $("exchangeStatus").textContent=(operation==="run"?"計算":"検証")+"用に保存しました。シード "+data.seed+"。再実行ごとに新しく保存してください。";
+}
+$("exportRequest").onclick=handle(()=>exportConditions("run"));
+$("exportValidation").onclick=handle(()=>exportConditions("validate"));
 $("copyCommand").onclick=handle(async()=>{
     $("command").select();
     try {

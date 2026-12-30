@@ -21,6 +21,10 @@ class Exchange(unittest.TestCase):
             history.write(root/"box.json", contracts.read("examples/box.json"))
             config = load_conditions(root/"box.json")["config"]
             saved = jobs.export_request(config)
+            validation = jobs.export_request(config, "validate")
+            self.assertIn("validate", validation["command"])
+            self.assertNotEqual(saved["path"], validation["path"])
+            self.assertEqual(contracts.read(validation["path"])["operation"], "validate")
             self.assertEqual(load_conditions(saved["path"])["config"], config)
             self.assertIn(saved["path"].replace("'", "''"), saved["command"])
             job = jobs.start(config)
