@@ -19,6 +19,7 @@ from .contracts import Invalid, TOOL, VERSION
 from .droplet_results import prepare, resolve_gas, sampling_settings
 from .gas_properties import gas_properties
 from .history import write
+from .study import Study, overridden
 
 STATES = {0: "completed", 1: "rejected", 2: "completed", 3: "failed", 130: "cancelled"}
 
@@ -224,7 +225,7 @@ def plan(p):
 
 
 def execute(request, operation, *, tracking_id=None, cancel=None, progress=None, timeout=None,
-            invocation="python-api"):
+            invocation="python-api", study=None, policy=None, parent=None, reason=None, overrides=None, retry_of=None):
     if not identified(request):
         return intake("Unknown tool, version, identifiers or operation", tracking_id)
     identity = {k: request[k] for k in ("tool", "case_id", "run_id")}
@@ -236,6 +237,8 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
     try:
         if op != operation:
             raise Invalid("Operation mismatch", "/operation")
+        if timeout is not None and (type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0):
+            raise Invalid("Expected positive finite timeout")
         folder = reserve(base, request.get("output_dir"))
     except Invalid as exc:
         return Outcome(report(identity, op, 1, exc.code, [issue(exc.code, str(exc), exc.path, exc.hint)], [], {}))
@@ -249,6 +252,7 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
     job = Job(folder, identity, cancel, progress, started, timeout)
     manifest = None
     parent_run = None
+    reserved = False
     info = dict(request_base=str(base), python=platform.python_version())
     try:
         with (folder/"run.log").open("xb") as log:
@@ -260,10 +264,37 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                 io.validate_shape(dict(request), io.schema("request"))
                 write(folder/"request.json", request)
                 try:
-                    p = io.normalize(request["parameters"], op, base)
+                    if policy is not None:
+                        if study is not None or not parent:
+                            raise Invalid("Pass --parent with --policy")
+                        study = Study(policy, parent=parent)
+                    elif parent is not None:
+                        raise Invalid("Pass --policy with --parent")
+                    overrides = overrides or getattr(request, "overrides", {})
+                    if isinstance(overrides, list):
+                        pairs = [value.split("=", 1) for value in overrides]
+                        overrides = {key: io.loads(value) for key, value in pairs}
+                        if len(pairs) != len(overrides):
+                            raise Invalid("Duplicate override")
+                    reason = reason or getattr(request, "reason", None)
+                    if (reason or overrides or retry_of) and study is None:
+                        raise Invalid("Overrides and provenance require an operator study policy")
+                    params = request["parameters"]
+                    if overrides:
+                        io.validate_shape(params, io.schema("parameters", op), "/parameters")
+                        params = overridden(params, overrides)
+                    p = io.normalize(params, op, base)
                     if op != "check":
                         form, paths, details = plan(p)
                         info.update(details)
+                    if study is not None:
+                        parent_manifest, changes = study.compare(request, p, info, reason, job.poll)
+                        parent_run = retry_of or parent_manifest["run_id"]
+                        remaining = study.reserve(request, p, parent_manifest, retry_of)
+                        reserved = True
+                        job.deadline = min(job.deadline or math.inf, time.monotonic()+remaining)
+                        info.update(study=study.policy, policy_sha256=study.fingerprint, overrides=overrides,
+                                    retry_of=retry_of)
                 except Invalid:
                     raise
                 except (ValueError, OverflowError, OSError) as exc:
@@ -295,6 +326,10 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                     job.progress("fingerprint")
                     before = history.stamp(paths)
                     deps.extend(dependencies(paths, job.poll))
+                    if study is not None:
+                        manifest.update(parent_case_id=parent_manifest["case_id"], changes=changes)
+                        if deps != parent_manifest["dependencies"]:
+                            raise Invalid("Parent dependencies changed", "/parameters/case_file", "study.dependencies")
                     info.update(job.compute(form, op, log, len(info["group_seeds"]), info["planned"]))
                     manifest["environment"] += f" NumPy {info['numpy']} VTK {info['vtk']}"
                     if history.stamp(history.case_files(Path(form["case"]), form["engine"])) != before:
@@ -336,7 +371,7 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                 errors.append(issue(reason, "Execution cancelled"))
             except Exception as exc:
                 code, reason = 3, "execution.failed"
-                errors.append(issue(reason, str(exc)))
+                errors.append(issue(reason, str(exc), retryable=isinstance(exc, (TimeoutError, BlockingIOError))))
                 log.write(traceback.format_exc().encode("utf-8"))
             log.write((reason+"\n").encode())
         if code in (0, 2) and op == "run" and (folder/".completed").exists():
@@ -347,8 +382,11 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
             manifest["duration_s"] = time.monotonic()-started
         if errors:
             write(folder/"issues.json", dict(errors=errors))
-        return publish(job, result(code, reason), manifest, checks, parent_run)
+        outcome = publish(job, result(code, reason), manifest, checks, parent_run)
     except (Exception, KeyboardInterrupt) as exc:
         code, reason = (130, "cancelled") if isinstance(exc, KeyboardInterrupt) else (3, "output.failed")
         errors.append(issue(reason, str(exc)))
-        return Outcome(result(code, reason), folder)
+        outcome = Outcome(result(code, reason), folder)
+    if reserved:
+        study.finish(outcome.document)
+    return outcome

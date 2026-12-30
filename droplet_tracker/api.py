@@ -6,6 +6,7 @@ from . import contracts as io
 from .contracts import schema
 from .droplet_results import read_result as _read
 from .execution import Outcome, execute, intake
+from .study import Study
 
 
 class IntakeError(ValueError):
@@ -28,7 +29,8 @@ def capabilities():
         schemas["parameters."+op] = schemas["parameters"]+" --operation "+op
     return dict(schema_version="1.1", tool=io.TOOL, tool_version=io.VERSION, core_schema_versions=["1.0"],
                 operations=list(io.OPERATIONS), schemas=schemas,
-                features=["progress", "intake_error", "evidence", "sha256", "multi_source", "offline_check"],
+                features=["progress", "intake_error", "evidence", "sha256", "multi_source", "offline_check",
+                          "study", "study.mass", "study.mass_rate", "study.dt_s"],
                 limitations=["Static reconstructed mesh, dilute one-way spherical droplets, sphereDrag",
                              "No evaporation, breakup, coalescence, feedback or stochastic dispersion",
                              "cell and parcel require exportCellPoint. Parcel uses one frozen velocity field.",
@@ -51,6 +53,10 @@ def derive(request, **changes):
     updated = deepcopy(request)
     updated.update(changes)
     return updated
+
+
+def open_study(path, *, parent=None):
+    return Study(path, parent=parent)
 
 
 def check_request(target, *, scope, case_id, run_id, output_dir):

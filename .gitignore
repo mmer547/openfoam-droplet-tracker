@@ -7,6 +7,9 @@ __pycache__/
 
 # Local tracking results and preferences, including custom --results paths.
 /droplet-results/
+/examples/runs/
+/examples/study.json.sqlite*
+/examples/case/
 *.drops
 defaults.json
 theme.json

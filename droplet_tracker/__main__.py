@@ -20,6 +20,12 @@ def command(argv):
     parser.add_argument("input", nargs="?")
     parser.add_argument("--operation", choices=OPERATIONS)
     parser.add_argument("--tracking-id")
+    parser.add_argument("--policy")
+    parser.add_argument("--parent")
+    parser.add_argument("--reason")
+    parser.add_argument("--retry-of")
+    parser.add_argument("--set", action="append", default=[])
+    parser.add_argument("--timeout", type=float)
     parser.add_argument("--json", action="store_true")
     a = parser.parse_args(argv)
     if a.command == "schema" and a.input:
@@ -29,7 +35,9 @@ def command(argv):
     if a.command not in OPERATIONS or not a.input or a.operation:
         raise ValueError("Expected capabilities, schema NAME, or validate/run/check REQUEST")
     request = api.load_request(a.input, tracking_id=a.tracking_id)
-    outcome = getattr(api, a.command)(request, tracking_id=a.tracking_id, invocation="cli "+a.command)
+    outcome = getattr(api, a.command)(request, tracking_id=a.tracking_id, invocation="cli "+a.command,
+                                     policy=a.policy, parent=a.parent, reason=a.reason, retry_of=a.retry_of,
+                                     overrides=a.set, timeout=a.timeout)
     return outcome.document, outcome.exit_code
 
 

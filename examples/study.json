@@ -1,0 +1,16 @@
+{
+  "parent": "runs/r01",
+  "variables": {
+    "/parameters/sources/1/mass_rate/value": {
+      "source_id": "B", "unit": "kg/s", "min": 0.000001, "max": 0.000003
+    }
+  },
+  "max_cases": 2,
+  "max_attempts": 3,
+  "max_retries": 1,
+  "max_seconds": 300,
+  "max_parallel": 2,
+  "max_workers": 1,
+  "max_particles": 10000,
+  "max_position_bytes": 100000000
+}
