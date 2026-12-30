@@ -1,5 +1,6 @@
 """Local GUI for particle tracking and offline analysis. Run with python or pvpython."""
 import argparse
+import gzip
 import json
 import os
 import re
@@ -300,7 +301,13 @@ class Handler(BaseHTTPRequestHandler):
     def send_data(self, data, mime="application/json; charset=utf-8", code=200):
         if not isinstance(data, bytes):
             data = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
+        compress = (self.path == "/geometry" and code == 200 and len(data) >= 65536
+                    and "gzip" in self.headers.get("Accept-Encoding", "").lower().replace(" ", "").split(","))
+        if compress:
+            data = gzip.compress(data, compresslevel=1)
         self.send_response(code)
+        if compress:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")

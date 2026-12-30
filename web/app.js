@@ -35,11 +35,20 @@ const numeric = ["rho","gas","mu","start","end","dt","duration","interval","seed
 let previewSeed=null;
 $("seed").oninput=()=>{previewSeed=null;};
 async function api(action, body = {}) {
-    const res = await fetch("/"+action, {method:"POST", headers:{"Content-Type":"application/json"},
-                                        body:JSON.stringify(body), keepalive:action==="theme"});
-    if (!res.ok) throw Error((await res.json()).error);
-    if (action === "particles" || action === "inventory") return res.blob();
-    return action === "points" || action === "trails" ? new Float64Array(await res.arrayBuffer()) : res.json();
+    const options = {method:"POST", headers:{"Content-Type":"application/json"},
+                     body:JSON.stringify(body), keepalive:action==="theme"};
+    const label = {geometry:"装置外形", points:"粒子位置", trails:"粒子の軌跡"}[action];
+    for (let attempt=0; ; attempt++) {
+        try {
+            const res = await fetch("/"+action, options);
+            if (!res.ok) throw Error((await res.json()).error);
+            if (action === "particles" || action === "inventory") return await res.blob();
+            return action === "points" || action === "trails" ? new Float64Array(await res.arrayBuffer()) : await res.json();
+        } catch (exc) {
+            if (!label || !(exc instanceof TypeError)) throw exc;
+            if (attempt) throw Error(label+"を取得できませんでした。起動用のウィンドウが開いているか確認し、空間分布を開き直してください。");
+        }
+    }
 }
 function error(message) {
     $("error").textContent = message;

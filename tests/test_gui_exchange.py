@@ -1,4 +1,6 @@
 import csv
+import gzip
+import io
 import shutil
 import subprocess
 import sys
@@ -8,12 +10,28 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from droplet_app import Jobs, catalog, load_conditions, result_path
+from droplet_app import Handler, Jobs, catalog, load_conditions, result_path
 from droplet_tracker import api, contracts, history
 from test_droplet_results import make_case
 
 
 class Exchange(unittest.TestCase):
+    def test_large_geometry_transfer(self):
+        geometry = b"[" + b"0,"*50000 + b"0]"
+        for accept, compressed in (("br, gzip, deflate", True), ("gzip;q=0", False), ("", False)):
+            with self.subTest(accept=accept):
+                handler = Handler.__new__(Handler)
+                handler.path = "/geometry"
+                handler.request_version = "HTTP/1.1"
+                handler.requestline = "POST /geometry HTTP/1.1"
+                handler.headers = {"Accept-Encoding": accept}
+                handler.wfile = io.BytesIO()
+                handler.send_data(geometry)
+                headers, data = handler.wfile.getvalue().split(b"\r\n\r\n", 1)
+                self.assertIn(f"Content-Length: {len(data)}".encode(), headers)
+                self.assertEqual(b"Content-Encoding: gzip" in headers, compressed)
+                self.assertEqual(gzip.decompress(data) if compressed else data, geometry)
+
     def test_gui_cli_api_and_offline_replay(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
