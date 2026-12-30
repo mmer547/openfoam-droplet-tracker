@@ -29,6 +29,24 @@ Windows では [start_droplet.cmd](start_droplet.cmd) からも起動できま�
 
 結果は既定で `droplet-results/` に保存されます。再表示するときは画面上部の「保存結果」から選択します。別のフォルダーを使う場合は `python droplet_app.py --results フォルダー名` で起動してください。**結果ファイルには元のケースのパスが含まれます。** 外部に共有するときは記録内容を確認してください。
 
+## GUI の条件を CLI や Python で再利用する
+
+「投入条件」の「解析条件の保存・読込と再実行コマンド」で、全領域と粒径、確定シードを JSON に保存できます。「検証用に保存」は入力を調べる要求、「条件を保存」は計算用の要求を作ります。保存ごとに新しい実行先を割り当てます。
+
+```sh
+python -m droplet_tracker capabilities
+python examples/prepare_box.py droplet-results/demo
+python -m droplet_tracker validate droplet-results/demo/validate.json --json
+python -m droplet_tracker run droplet-results/demo/box.json --json
+python -m droplet_tracker check droplet-results/demo/check.json --json
+python droplet_app.py --results droplet-results/demo/runs
+```
+
+初回用の例です。再度試す場合は新しいフォルダー名を使ってください。GUI で「保存結果」から `r01/result.drops` を開きます。出口別の通過量、壁面付着、残留と追跡不能を確認できます。収支検査の合格だけで実験との一致や設計への採用は判定しません。
+
+- [AI-Ready Level 2 の入出力、派生実行、検査と再現](docs/ai-ready.md)
+- [往復試験、互換性と計算負荷の測定](docs/ai-ready-verification.md)
+
 ## 使い方と構成
 
 | 目的 | 参照先 |
@@ -59,4 +77,4 @@ Windows では [start_droplet.cmd](start_droplet.cmd) からも起動できま�
 python -m unittest discover -s tests
 ```
 
-Windows の ParaView 6.1.1 に付属する Python 3.12.7、NumPy 1.26.4、VTK 9.6.2 で動作を確認しています。
+今回の自動テストは Windows の ParaView 6.2.1 付属の Python 3.12.10、NumPy 1.26.4、VTK 9.7.2 で実行しました。
