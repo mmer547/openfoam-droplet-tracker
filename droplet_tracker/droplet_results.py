@@ -11,6 +11,7 @@ from contextlib import closing
 from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 from .gas_properties import gas_properties
 from .parallel_sampling import sampling_plan
@@ -506,9 +507,21 @@ def trajectory_data(db, summary, group):
     return bytes(data)
 
 
+def result_uri(path):
+    """Build a read-only SQLite URI without treating Windows device paths as hosts."""
+    value = path.absolute().as_posix() if not path.is_absolute() else path.as_posix()
+    if value.startswith("//?/UNC/"):
+        value = "//"+value[8:]
+    elif value.startswith("//?/"):
+        value = value[4:]
+    if not value.startswith("/"):
+        value = "/"+value
+    return "file://"+quote(value, safe="/:")+"?mode=ro"
+
+
 def read_result(path, key, frame=0, group=-1):
     """Read selected data without importing the tracking engine or opening OpenFOAM."""
-    db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)
+    db = sqlite3.connect(result_uri(path), uri=True)
     try:
         def meta(name):
             return zlib.decompress(db.execute("SELECT value FROM metadata WHERE key=?", (name,)).fetchone()[0])

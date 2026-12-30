@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .contracts import loads
-from .droplet_results import DEPOSITS, PARTICLES, injection_groups, read_result
+from .droplet_results import DEPOSITS, PARTICLES, injection_groups, read_result, result_uri
 
 PROFILE = "inventory-v1"
 CRITERIA = [PROFILE, "tracked residual = 0", "outside = 0", "time coverage = complete",
@@ -194,7 +194,7 @@ def audit(path, *, deep=True, poll=lambda: None):
     planned = injection_groups(s)
     require(planned and len(planned) == len(s["groups"]), "plan", "Group count mismatch")
     labels = columns(s)
-    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
+    with closing(sqlite3.connect(result_uri(path), uri=True)) as db:
         if deep:
             require(db.execute("PRAGMA quick_check").fetchone() == ("ok",), "sqlite", "Invalid database")
             extra = db.execute("SELECT 1 FROM points WHERE g NOT BETWEEN 0 AND ? OR frame NOT BETWEEN ? AND ? "

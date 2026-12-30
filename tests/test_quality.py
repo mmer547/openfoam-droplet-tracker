@@ -4,10 +4,10 @@ import tempfile
 import unittest
 import zlib
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from droplet_tracker import api, contracts, quality
-from droplet_tracker.droplet_results import calculate, read_result
+from droplet_tracker.droplet_results import calculate, read_result, result_uri
 from test_droplet_results import make_case, config
 
 
@@ -18,6 +18,16 @@ class Inventory(unittest.TestCase):
         self.folder = Path(temp.name)
         self.marker = make_case(self.folder/"case")
         self.path = self.folder/"result.drops"
+
+    def test_sqlite_device_paths(self):
+        for path in (r"\\?\C:\case #100%\a.drops", r"C:\case #100%\a.drops"):
+            self.assertEqual(result_uri(PureWindowsPath(path)), "file:///C:/case%20%23100%25/a.drops?mode=ro")
+        for path in (r"\\?\UNC\server\share\a.drops", r"\\server\share\a.drops"):
+            self.assertEqual(result_uri(PureWindowsPath(path)), "file:////server/share/a.drops?mode=ro")
+        if self.path.drive:
+            calculate(config(self.marker), self.path)
+            extended = Path("\\\\?\\"+str(self.path.absolute()).removeprefix("\\\\?\\"))
+            self.assertEqual(quality.audit(extended), quality.audit(self.path))
 
     def test_rounding_events_and_outlets(self):
         p = contracts.read("examples/box.json")["parameters"]

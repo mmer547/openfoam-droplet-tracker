@@ -7,12 +7,12 @@ from pathlib import Path
 
 from . import history, quality
 from .contracts import loads, read
-from .droplet_results import DEPOSITS, PARTICLES, read_result
+from .droplet_results import DEPOSITS, PARTICLES, read_result, result_uri
 from .quality import POINT, RECORD, _data, require
 
 
 def _open(path):
-    return closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro", uri=True))
+    return closing(sqlite3.connect(result_uri(Path(path)), uri=True))
 
 
 def flow_rates(path, interval_s):
