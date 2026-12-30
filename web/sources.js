@@ -76,6 +76,7 @@ function createSources() {
     }
     function current() {
         const s={...rates(draft),shape:draft.shape,name:$("sourceName").value.trim()};
+        if (draft.id) s.id=draft.id;
         for (const input of $("coordinates").querySelectorAll("input[type=number]")) {
             const {key,axis,scale}=input.dataset;
             const value=input.valueAsNumber/Number(scale);
@@ -190,8 +191,8 @@ function createSources() {
         const id=++session;
         index=add ? list.length : active;
         let n=index+1;
-        while(list.some(s=>s.name==="領域 "+n)) n++;
-        const source=add ? {...rates(list[active]),shape:"point",name:"領域 "+n} : list[active];
+        while(list.some(s=>s.name==="領域 "+n || s.id==="s"+n)) n++;
+        const source=add ? {...rates(list[active]),shape:"point",id:"s"+n,name:"領域 "+n} : list[active];
         target="center";
         draft={center:[0,0,0],end:[.01,.01,.01],normal:[0,0,1],radius:.005,width:.01,height:.01,angle:0,...source};
         $("sourceTitle").textContent=add ? "投入領域を追加" : "投入位置の設定";
@@ -270,7 +271,7 @@ function createSources() {
         updateBoundary,
         collect(c) {
             Object.assign(list[active],rates(c));
-            if(list.length>1 || !needsInlet() || list[0].name!==initial().name) c.sources=list.slice();
+            if(list.length>1 || !needsInlet() || list[0].name!==initial().name || list[0].id) c.sources=list.slice();
         },
         restore(s) {
             list=s.sources ? structuredClone(s.sources) : [initial()];

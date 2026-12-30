@@ -3,17 +3,18 @@ import argparse
 import json
 import os
 import re
-import subprocess
+import hashlib
+import shlex
 import sys
 import tempfile
 import threading
 import time
-import traceback
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from droplet_tracker import api as public, contracts, quality
 from droplet_tracker.droplet_results import injection_groups, prepare, read_result, resolve_gas, sampling_settings
 from droplet_tracker.gas_properties import gas_properties
 
@@ -86,22 +87,51 @@ def case_info(value):
     return {"case": str(marker), "patches": patches, "gas_properties": gas_properties(marker)}
 
 
-def worker(directory):
-    from droplet_tracker.droplet_results import calculate
-    config = json.loads((directory/"config.json").read_text(encoding="utf-8"))
-    def send(**event):
-        # pvpython buffers print() until exit, including calls with flush=True.
-        os.write(1, ("@"+json.dumps(event)+"\n").encode("ascii"))
+def load_conditions(path):
+    path = Path(path).resolve()
+    if path.suffix.lower() != ".json":
+        raise ValueError("要求の JSON ファイルを指定してください。")
+    req = public.load_request(path)
+    contracts.validate_shape(dict(req), contracts.schema("request"))
+    if req["tool"] != contracts.TOOL or req["operation"] not in ("run", "validate"):
+        raise ValueError("このツールの run または validate 要求を指定してください。")
+    if path.name == "request.json" and (path.parent/"manifest.json").is_file():
+        params = contracts.read(path.parent/"resolved_input.json")
+    else:
+        params = req["parameters"]
+    p = contracts.normalize(params, req["operation"], req.base, generate=False)
+    return dict(config=contracts.to_form(p), case_id=req["case_id"])
 
-    def progress(group, t):
-        send(group=group, time=t)
-    try:
-        calculate(config, directory/"result.sqlite", progress)
-    except Exception as exc:
-        traceback.print_exc()
-        send(error=str(exc))
-        return 1
-    return 0
+
+def result_path(folder, name):
+    # Accept direct legacy results and a single run directory. Never trust report paths.
+    if not re.fullmatch(r"[\w .()-]+(?:/result)?\.drops", name):
+        raise ValueError("結果名が不正です。")
+    path = folder/name
+    if (path.resolve() != path.absolute() or not path.is_file() or
+            not path.resolve().is_relative_to(folder.resolve())):
+        raise ValueError("結果が見つかりません。")
+    report = None
+    if "/" in name or (name == "result.drops" and (folder/"report.json").exists()):
+        report = contracts.read(path.parent/"report.json")
+        contracts.validate_shape(report, contracts.schema("report"))
+        if (report["tool"] != contracts.TOOL or report["operation"] != "run" or report["exit_code"] not in (0, 2)
+                or not any(a == dict(role="result", path="result.drops") for a in report["artifacts"])):
+            raise ValueError("完了した追跡結果ではありません。")
+    return path, report
+
+
+def catalog(folder):
+    names = [p.name for p in folder.glob("*.drops")]
+    names.extend(p.parent.name+"/result.drops" for p in folder.glob("*/report.json"))
+    found = []
+    for name in names:
+        try:
+            result_path(folder, name)
+            found.append(name)
+        except (OSError, ValueError):
+            continue
+    return sorted(found, reverse=True)
 
 
 class Jobs:
@@ -109,7 +139,7 @@ class Jobs:
         self.folder = folder
         self.lock = threading.Lock()
         self.status = {"state": "idle"}
-        self.process = None
+        self.stop_event = threading.Event()
         self.placement_lock = threading.Lock()
         self.placement = None
 
@@ -171,70 +201,92 @@ class Jobs:
             self._save_json(path, settings)
             return settings
 
+    def request(self, config):
+        """Freeze effective form values, keeping personal defaults out of requests."""
+        parameters = contracts.from_form(config)
+        p = contracts.normalize(parameters, "run", ROOT)
+        groups = prepare(resolve_gas(contracts.to_form(p), gas_properties(Path(p["case_file"]))))
+        run_id = "run-"+datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        # Stable identity for repeat runs of the same conditions, including the resolved seed.
+        body = json.dumps(p, sort_keys=True, ensure_ascii=False).encode()
+        case_id = "case-"+hashlib.sha256(body).hexdigest()[:20]
+        request = public.Request(dict(schema_version="1.0", tool=contracts.TOOL, case_id=case_id, run_id=run_id,
+                                      operation="run", output_dir=str((self.folder/run_id).resolve()),
+                                      parameters=dict(parameters, case_file=p["case_file"], seed=p["seed"])), ROOT)
+        return request, groups
+
+    def export_request(self, config):
+        request, _ = self.request(config)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder/(request["run_id"]+".json")
+        with path.open("x", encoding="utf-8") as stream:
+            json.dump(request, stream, ensure_ascii=False, indent=2, allow_nan=False)
+        args = [sys.executable]
+        if Path(sys.executable).stem.lower() == "pvpython":
+            args.append("--disable-registry")
+        args.extend(["-m", "droplet_tracker", "run", str(path.resolve()), "--json"])
+        if sys.platform == "win32":
+            def quote(s):
+                return "'"+str(s).replace("'", "''")+"'"
+            command = ("Push-Location -LiteralPath "+quote(ROOT)+"\ntry { & "+" ".join(map(quote, args))+
+                       " } finally { Pop-Location }")
+        else:
+            command = "(cd "+shlex.quote(str(ROOT))+" && "+shlex.join(args)+")"
+        return dict(path=str(path.resolve()), command=command, seed=request["parameters"]["seed"])
+
     def start(self, config):
-        info = case_info(config["case"])
-        config["case"] = info["case"]
-        groups = prepare(resolve_gas(config, info["gas_properties"]))
+        request, groups = self.request(config)
         workers, cache = sampling_settings(config, groups)
         with self.placement_lock:
             self.placement = None
         with self.lock:
             if self.status["state"] in ("running", "stopping", "saving"):
                 raise ValueError("計算中です。")
-            self.folder.mkdir(parents=True, exist_ok=True)
-            name = datetime.now().strftime("%Y%m%d-%H%M%S-%f")+".drops"
+            self.stop_event = threading.Event()
             self.started = time.monotonic()
             self.status = dict(state="running", time=config["start"], group=0, total=len(groups),
                                workers_used=workers, cache_used=cache, elapsed=0,
                                diameters=[g["diameter_um"] for g in groups], start=config["start"],
-                               end=config["end"], name=name)
-            threading.Thread(target=self.run, args=(config, name), daemon=False).start()
+                               end=config["end"], name=request["run_id"]+"/result.drops")
+            threading.Thread(target=self.run, args=(request,), daemon=False).start()
             return self.status.copy()
 
     def stop(self):
         with self.lock:
             if self.status["state"] == "running":
                 self.status["state"] = "stopping"
-                if self.process is not None:
-                    self.process.terminate()
+                self.stop_event.set()
             return self.status.copy()
 
-    def run(self, config, name):
-        final = "failed"
-        log = ""
+    def progress(self, body):
+        monitors = body["monitors"]
+        with self.lock:
+            self.status["stage"] = body["stage"]
+            if "time_s" in monitors:
+                self.status.update(group=monitors["group"]["value"], time=monitors["time_s"]["value"])
+            if body["stage"] in ("completed", "failed", "cancelled", "rejected"):
+                self.status["state"] = "saving"
+
+    def run(self, request):
+        final, log = "failed", ""
         try:
-            with tempfile.TemporaryDirectory(dir=self.folder) as temp:
-                directory = Path(temp)
-                (directory/"config.json").write_text(json.dumps(config), encoding="utf-8")
-                command = [sys.executable]
-                if Path(sys.executable).stem.lower() == "pvpython":
-                    command.append("--disable-registry")
-                command.extend([str(Path(__file__).resolve()), "--worker", temp])
+            result = public.run(request, cancel=self.stop_event, progress=self.progress, invocation="gui")
+            if result.exit_code in (0, 2):
+                final = "done"
+            elif result.exit_code == 130:
+                final = "cancelled"
+            if result.directory and (result.directory/"run.log").is_file():
+                with (result.directory/"run.log").open("rb") as stream:
+                    stream.seek(max(0, stream.seek(0, 2)-3000))
+                    log = stream.read().decode("utf-8", errors="replace")
+            if result.document.get("errors"):
+                error = result.document["errors"][0]
                 with self.lock:
-                    if self.status["state"] == "stopping":
-                        return
-                    self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                                    env=dict(os.environ, PYTHONIOENCODING="utf-8"),
-                                                    encoding="utf-8", errors="replace")
-                with self.process as proc:
-                    for line in proc.stdout:
-                        if line.startswith("@{"):
-                            with self.lock:
-                                self.status.update(json.loads(line[1:]))
-                        else:
-                            log = (log+line)[-3000:]
-                with self.lock:
-                    if self.status["state"] != "stopping" and proc.returncode == 0:
-                        (directory/"result.sqlite").rename(self.folder/name)
-                        final = "done"
-                        self.status["state"] = "saving"
+                    self.status["error"] = f"{error['message']} {error['hint']}"
         except Exception as exc:
             log += str(exc)
         finally:
             with self.lock:
-                self.process = None
-                if self.status["state"] == "stopping":
-                    final = "cancelled"
                 self.status.update(state=final, log=log, elapsed=time.monotonic()-self.started)
 
 
@@ -280,7 +332,7 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers["Content-Length"])
             if not 0 < size < 1_000_000:
                 raise ValueError("リクエストサイズが不正です。")
-            data = json.loads(self.rfile.read(size))
+            data = contracts.loads(self.rfile.read(size).decode("utf-8"))
             result = self.api(data)
             mime = {"/points": "application/octet-stream", "/trails": "application/octet-stream",
                     "/particles": "text/csv; charset=utf-8"}
@@ -299,8 +351,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/theme":
             return jobs.theme(data)
         if self.path == "/list":
-            return dict(folder=str(jobs.folder), results=sorted(
-                (p.name for p in jobs.folder.glob("*.drops") if p.is_file()), reverse=True))
+            return dict(folder=str(jobs.folder), results=catalog(jobs.folder))
+        if self.path == "/export":
+            return jobs.export_request(data)
+        if self.path == "/import":
+            return load_conditions(data["path"])
+        if self.path == "/plan":
+            return injection_groups(data)
+        if self.path == "/balance":
+            path, _ = result_path(jobs.folder, data["name"])
+            s = public.read_result(path)
+            return quality.balances(s, data["frame"], data["group"])
         if self.path == "/choose":
             return dict(path=choose_case())
         if self.path == "/case":
@@ -317,22 +378,24 @@ class Handler(BaseHTTPRequestHandler):
                     jobs.status["elapsed"] = time.monotonic()-jobs.started
                 return jobs.status.copy()
         if self.path in ("/summary", "/geometry", "/points", "/trails", "/particles"):
-            name = data["name"]
-            if not re.fullmatch(r"[\w .()-]+\.drops", name) or Path(name).name != name:
-                raise ValueError("結果名が不正です。")
-            return read_result(jobs.folder/name, self.path[1:], data.get("frame", 0), data.get("group", -1))
+            path, report = result_path(jobs.folder, data["name"])
+            if self.path == "/summary":
+                reasons = {}
+                if report and (path.parent/"manifest.json").is_file():
+                    manifest = contracts.read(path.parent/"manifest.json")
+                    if manifest.get("run_id") == report["run_id"]:
+                        reasons = dict.fromkeys(c["reason"] for c in manifest["changes"])
+                return dict(public.read_result(path), report=report, changeReason="、".join(reasons))
+            return read_result(path, self.path[1:], data.get("frame", 0), data.get("group", -1))
         raise ValueError("Unknown request")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--results", type=Path, default=Path.cwd()/"droplet-results")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
-    if args.worker:
-        return worker(args.worker)
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.jobs = Jobs(args.results.resolve())
         server.host = f"127.0.0.1:{server.server_port}"

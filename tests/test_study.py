@@ -18,7 +18,8 @@ class StudyTests(unittest.TestCase):
             policy = contracts.read("examples/study.json")
             history.write(root/"study.json", policy)
             base = api.load_request(root/"request.json")
-            self.assertEqual(api.run(base).exit_code, 0)
+            baseline = api.run(base)
+            self.assertEqual(baseline.exit_code, 0, baseline.document)
             study = api.open_study(root/"study.json")
             key = "/parameters/sources/1/mass_rate/value"
 

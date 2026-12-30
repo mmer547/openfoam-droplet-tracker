@@ -171,21 +171,29 @@ function preview() {
         " s　／　"+fmt(step)+" s ごとに保存（最終時刻を含む）" : "時刻と保存間隔を確認してください。";
 }
 
-let previewId=0, planKey, planRequest, dropCount=0;
+let previewId=0, planKey, planRequest;
 async function previewInjection(data) {
     const id=++previewId, m=mode(), all=trackAll();
     const target=number("amount")*1000*(m==="rate" ? number("duration") : 1);
     const note=$("rounding");
     note.hidden=!all;
-    dropCount=0;
+    if ($("rho").value==="") {
+        planKey=null;
+        note.hidden=true;
+        $("massChart").textContent="液体密度を入力すると質量を表示します。";
+        $("nTotal").textContent=$("mTotal").textContent="";
+        for(const row of $("rows").rows)
+            row.cells[1].querySelector(".computed").textContent=row.cells[3].textContent="—";
+        return;
+    }
     let masses;
-    if (all) {
+    {
         const request={mode:m,amount:number("amount"),duration:number("duration"),rho:number("rho"),
-            rows:data.map(({diameter,percent})=>({diameter,percent}))};
+            track_all:all,rows:data.map(({diameter,count,percent})=>all?{diameter,percent}:{diameter,count,percent})};
         const key=JSON.stringify(request);
         if (key!==planKey) {
             planKey=key;
-            planRequest=api("drop-counts",request);
+            planRequest=api("plan",request);
             for (const row of $("rows").rows) {
                 row.cells[1].querySelector(".computed").textContent=row.cells[3].textContent="—";
             }
@@ -199,6 +207,7 @@ async function previewInjection(data) {
         } catch(exc) {
             if(id!==previewId) return;
             planKey=null;
+            note.hidden=false;
             note.classList.add("warning");
             note.textContent=exc.message;
             return;
@@ -209,9 +218,6 @@ async function previewInjection(data) {
             $("rows").rows[i].cells[1].querySelector(".computed").textContent=integer(r.count);
         });
         masses=groups.map(g=>g.mass_kg*g.count*1e6);
-    } else {
-        masses=data.map(r=>m==="count" ? number("rho")*Math.PI/6*(r.diameter*1e-6)**3*r.count*1e6
-            : r.percent/100*target);
     }
     const max = Math.max(...masses), n = data.reduce((a,r)=>a+r.count,0);
     const actual=masses.reduce((a,b)=>a+b,0);
@@ -231,7 +237,6 @@ async function previewInjection(data) {
     $("nTotal").textContent = (all ? "全滴追跡　" : "追跡粒子　")+integer(n)+" 個";
     $("mTotal").textContent = (all ? "丸め後　" : "合計　")+fmt(actual)+" mg";
     if (all) {
-        dropCount=n;
         const zero=data.filter(r=>!r.count).map(r=>fmt(r.diameter)+" µm");
         const diff=actual-target;
         note.classList.toggle("warning",zero.length>0 || n>=100000);
@@ -268,6 +273,10 @@ $("setupForm").addEventListener("invalid",e=>{
     if (section) section.open=true;
 },true);
 function edited() {
+    if (!$("exported").hidden) {
+        $("exported").hidden=true;
+        $("exchangeStatus").textContent="条件が変わりました。再度保存してください。";
+    }
     if (summary) $("stale").hidden=false;
     $("defaultsStatus").textContent="";
     preview();
@@ -318,6 +327,7 @@ async function inspect(saved) {
         throw Error("物性の自動取得にはアプリの再起動が必要です。起動した端末で Ctrl+C を押し、start_droplet.cmd を開いてください。");
     }
     $("case").value=checkedCase=info.case;
+    if (saved) $("exchangeStatus").textContent="取得した境界と物性を確認してください。";
     caseState("✓ 境界・物性を取得しました。入口と出口を確認してください。");
     if (summary) $("stale").hidden=!!saved;
     gasProperties=info.gas_properties;
@@ -339,9 +349,9 @@ async function inspect(saved) {
 }
 $("choose").onclick=handle(async()=>{
     const {path}=await api("choose");
-    if(path) { $("case").value=path; resetCase(); edited(); await inspect(); }
+    if(path) { imported=null; $("case").value=path; resetCase(); edited(); await inspect(); }
 });
-$("inspect").onclick=handle(()=>inspect());
+$("inspect").onclick=handle(()=>inspect(imported));
 function vec(id) {
     const v=$(id).value.trim().split(/[\s,]+/).map(Number);
     if (v.length!==3 || !v.every(Number.isFinite)) throw Error("初速度と重力加速度は X Y Z の順に3つの数値を入力してください。");
@@ -382,7 +392,7 @@ $("setupForm").onsubmit=async e=>{
         const c=inputs();
         if (!checkedCase || !c.outlets.length) throw Error("境界・物性を取得し、流出先を選択してください。");
         $("inputs").disabled=true;
-        const count=c.sources ? (await api("drop-counts",c)).reduce((n,g)=>n+g.count,0) : c.track_all ? dropCount : null;
+        const count=(await api("plan",c)).reduce((n,g)=>n+g.count,0);
         if (count===0) throw Error("粒径別の液滴数と投入質量を確認してください。");
         if (count>=100000 &&
             !confirm(integer(count)+" 個を追跡します。メモリや保存容量が不足する場合があります。計算を開始しますか？")) {
@@ -421,24 +431,37 @@ async function report(j) {
             : j.state==="stopping" ? "中断しています…" : "結果を保存しています…";
         pollTimer=setTimeout(handle(async()=>report(await api("status"))),450);
     } else if(j.state==="done") {
-        $("status").textContent="✓ 計算終了　"+j.name+samplingText(j)+elapsed;
+        $("status").textContent=(j.error?"⚠ 品質不合格・診断用　":"✓ 計算終了　")+j.name+samplingText(j)+elapsed;
         await historyList();
         await openResult(j.name);
     } else if(j.state==="failed") {
         $("status").textContent="⚠ 計算失敗　ログと投入条件を確認して再試行してください。";
         error(j.error || "計算処理が停止しました。ログを確認してください。");
-    } else if(j.state==="cancelled") $("status").textContent="■ 計算を中断しました。結果は保存されていません。";
+    } else if(j.state==="cancelled") $("status").textContent="■ 計算を中断しました。途中の計算結果は採用できません。";
 }
 async function historyList() {
     const list=await api("list");
     $("folder").textContent=list.folder;
     $("history").replaceChildren(new Option("結果を選択",""),...list.results.map(n=>new Option(n,n)));
     $("history").value=current;
+    const base=$("baseline").value;
+    $("baseline").replaceChildren(new Option("基準を選択",""),...list.results.map(n=>new Option(n,n)));
+    if (list.results.includes(base)) $("baseline").value=base;
 }
 async function openResult(name) {
     pause();
     const s=await api("summary",{name});
     summary=s; geometry=null; current=name;
+    if ($("baseline").value===name) $("baseline").value="";
+    for(const o of $("baseline").options) o.disabled=o.value===name;
+    const r=s.report, status=$("qualityStatus");
+    status.classList.toggle("warning",!!r && r.quality_status!=="passed");
+    status.textContent=r ? [
+        r.case_id+" ／ "+r.run_id, r.quality_status==="passed"?"収支検査合格":"⚠ 品質不合格・診断用",
+        "実行 "+r.execution_status, "反復収束 "+r.convergence_status, "実験検証 "+r.validation_status,
+        r.eligible_for_ranking?"順位付け対象":"順位付け対象外（実験検証・目的値の承認なし）",
+        ...[...r.errors,...r.warnings].map(x=>x.message)
+    ].join("　") : "単体の .drops　実行履歴なし・品質未確認";
     $("stale").hidden=true;
     $("history").value=name;
     $("history").title=name;
@@ -521,7 +544,10 @@ function applySettings(s) {
     $("restitution").value=s.restitution??1;
     $("integrator").value=s.integrator??"start";
     $("contactPath").value=s.contact_path??(s.engine==="parcel"?"curve":"chord");
+    if(s.workers && ![...$("workers").options].some(o=>Number(o.value)===s.workers))
+        $("workers").add(new Option(String(s.workers),s.workers));
     $("workers").value=s.workers??0;
+    $("exported").hidden=true;
     $("cellCache").value=s.cell_cache_size||"";
     $("damping").value=s.tangential_damping??0;
     $("inletInteraction").value=s.inlet_interaction??"escape";
@@ -534,6 +560,7 @@ function applySettings(s) {
 $("reuse").onclick=handle(async()=>{
     if ($("inputs").disabled) throw Error("計算中は条件を変更できません。");
     const s=summary;
+    imported=s;
     $("reuse").closest("details").open=false;
     $("case").value=s.case;
     $("defaultsStatus").textContent="";
@@ -612,6 +639,8 @@ async function render() {
         $("viewer").style.visibility="visible";
         viewer.resize();
     }
+    if ($("comparison").open) await compareSaved(id,frame,group);
+    if(id!==renderId) return;
     $("clock").textContent=fmt(summary.times[frame])+" s";
     $("time").setAttribute("aria-valuetext",$("clock").textContent);
     if(!playing) return;
@@ -647,6 +676,106 @@ $("time").oninput=()=>{
 $("prev").onclick=handle(()=>{pause();$("time").stepDown();return render();});
 $("next").onclick=handle(()=>{pause();$("time").stepUp();return render();});
 window.addEventListener("resize",()=>{if(tab==="viewer" && geometry) viewer.resize();});
+let imported=null;
+$("requestPath").oninput=e=>{ e.stopPropagation(); $("exported").hidden=true; };
+$("case").addEventListener("input",()=>{ imported=null; });
+$("importRequest").onclick=handle(async()=>{
+    const path=$("requestPath").value.trim().replace(/^"|"$/g,"");
+    const {config,case_id}=await api("import",{path});
+    resetCase();
+    imported=config;
+    $("case").value=config.case;
+    sources.restore(config);
+    applySettings(config);
+    $("exported").hidden=true;
+    $("exchangeStatus").textContent="条件を読込みました　"+case_id+"　再計算前に「境界・物性を取得」を押してください。";
+    caseState("読込済み　入口 "+(config.inlet||"なし")+" ／ 出口 "+config.outlets.join("、"));
+});
+$("exportRequest").onclick=handle(async()=>{
+    if (!$("setupForm").reportValidity()) return;
+    if (!checkedCase) throw Error("先に境界・物性を取得してください。");
+    const data=await api("export",inputs());
+    $("requestPath").value=data.path;
+    $("command").value=data.command;
+    $("exported").hidden=false;
+    if ($("seed").value==="") previewSeed=data.seed;
+    $("exchangeStatus").textContent="保存しました。シード "+data.seed+"。再実行ごとに新しく保存してください。";
+});
+$("copyCommand").onclick=handle(async()=>{
+    $("command").select();
+    try {
+        await navigator.clipboard.writeText($("command").value);
+        $("exchangeStatus").textContent="コピーしました。";
+    } catch {
+        $("exchangeStatus").textContent="選択中のコマンドを Ctrl+C でコピーしてください。";
+    }
+});
+$("refreshResults").onclick=handle(historyList);
+$("baseline").onchange=handle(render);
+$("comparison").ontoggle=handle(async()=>{ if ($("comparison").open) await render(); });
+
+function conditionDiff(a,b) {
+    const keys=["rho","gas","mu","nu","gravity","engine","contact_model","integrator","contact_path",
+        "inlet","outlets","wall","inlet_interaction","restitution","tangential_damping","start","end",
+        "duration","dt","interval","seed","case","flow_times","gas_properties","workers_used","cache_used"];
+    const units={rho:"kg/m³",gas:"kg/m³",mu:"Pa·s",nu:"m²/s",gravity:"m/s²",start:"s",end:"s",
+        duration:"s",dt:"s",interval:"s",center:"m",radius:"m",width:"m",height:"m",
+        velocity:"m/s",diameter:"µm",percent:"%",angle:"°"};
+    const lines=[];
+    function compare(x,y,key,path,unit=units[key]) {
+        if (JSON.stringify(x)===JSON.stringify(y)) return;
+        if(x && y && typeof x==="object" && typeof y==="object" && !unit) {
+            for(const k of new Set([...Object.keys(x),...Object.keys(y)]))
+                compare(x[k],y[k],k,path+"."+k,k==="end"?"m":k==="amount"?(x.mode===y.mode?(x.mode==="rate"?"g/s":"g"):"g または g/s"):undefined);
+        } else {
+            lines.push(path+(unit?" ["+unit+"]":"")+"　"+(JSON.stringify(x)??"—")+" → "+(JSON.stringify(y)??"—"));
+        }
+    }
+    for(const k of keys) compare(a[k],b[k],k,k);
+    const inject=s=>s.sources||[{rows:s.rows,mode:s.mode,velocity:s.velocity,track_all:s.track_all,amount:s.amount}];
+    compare(inject(a),inject(b),"sources","領域");
+    return lines.length ? "条件差（A → B）\n"+lines.join("\n") : "記録済みの比較項目に差はありません。";
+}
+
+async function compareSaved(id,frame,group) {
+    const ref=$("baseline").value, box=$("comparisonTable"), note=$("comparisonNote");
+    box.replaceChildren();
+    $("differences").textContent="";
+    note.textContent="比較する基準を選択してください。";
+    if(!ref || ref===current) return;
+    const a=await api("summary",{name:ref}), b=summary;
+    if (id!==renderId) return;
+    $("differences").textContent=conditionDiff(a,b)+(b.changeReason?"\nB の変更理由　"+b.changeReason:"");
+    const t=b.times[frame], at=a.times.findIndex(u=>Math.abs(t-u)<=1e-12*Math.max(1,Math.abs(t)));
+    const source=(s,g)=>s.sources?.[g.source]?.id??s.sources?.[g.source]?.name??"s1";
+    const i=group<0?-1:a.groups.findIndex(g=>source(a,g)===source(b,b.groups[group]) && g.diameter_um===b.groups[group].diameter_um);
+    if(at<0 || (group>=0 && i<0) || a.start!==b.start) {
+        note.textContent="開始時刻・保存時刻・対象の領域と粒径を合わせてください。";
+        return;
+    }
+    const [left,right]=await Promise.all([api("balance",{name:ref,frame:at,group:i}),
+                                          api("balance",{name:current,frame,group})]);
+    if(id!==renderId) return;
+    note.textContent="B は表示中の結果。"+fmt(t)+" s 時点の量。差は B − A。— は記録なし。";
+    const table=document.createElement("table");
+    const header=table.createTHead().insertRow();
+    for(const text of ["区分","量","基準 A","表示中 B","差 B − A"]) {
+        const th=document.createElement("th"); th.textContent=text; header.append(th);
+    }
+    const body=table.createTBody();
+    const labels={injected:"累積投入",active:"浮遊",deposited:"付着",outside:"追跡不能",boundary:"その他境界",inlet_escape:"入口再流出"};
+    for (const key of new Set([...Object.keys(left),...Object.keys(right)])) {
+        for (const [field,label] of [["tracked","追跡数"],["drops","換算滴数"],["kg","質量 [kg]"]]) {
+            const row=body.insertRow(), th=document.createElement("th");
+            th.textContent=labels[key]||key.replace(/^outlet:/,"出口 ");
+            row.append(th); row.insertCell().textContent=label;
+            const x=left[key]?.[field],y=right[key]?.[field];
+            for(const v of [x,y,y-x]) row.insertCell().textContent=Number.isFinite(v)?String(Number(v.toPrecision(10))):"—";
+        }
+    }
+    box.append(table);
+}
+
 addRow(20,1000,50);
 addRow(100,1000,50);
 const sources=createSources();

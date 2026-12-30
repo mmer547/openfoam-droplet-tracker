@@ -63,6 +63,19 @@ main.wrap{padding-block:16px 32px}
 .between{justify-content:space-between;flex-wrap:wrap;gap:8px 16px}
 .commands>div{flex:1 1 16rem}
 .commands h2{margin:0 0 4px;font-size:1.25rem}
+#exchange{margin:0 0 12px;padding-block:10px}
+.exchange-row,#exported{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}
+#requestPath,#command{min-width:0;flex:1 1 22rem}
+#command{font: .875rem/1.5 monospace;color:var(--ink);background:var(--bg);padding:8px}
+#qualityStatus{grid-column:1/-1;font-size:var(--small)}
+#qualityStatus.warning{color:var(--danger);font-weight:600}
+.filters>*{min-width:0;overflow-wrap:anywhere}
+#baseline{max-width:100%}
+#comparisonTable{overflow:auto}
+#comparisonTable table{border-collapse:collapse;font-size:var(--small);width:100%}
+#comparisonTable th,#comparisonTable td{text-align:right;white-space:nowrap;border-bottom:1px solid var(--line);padding:6px 10px}
+#comparisonTable th:first-child{text-align:left}
+#differences{max-height:14rem;overflow:auto;white-space:pre-wrap}
 #caseState.ready,#defaultsStatus{color:var(--success)}
 #run:not(:disabled),#play:not(:disabled),.da-tabs [aria-pressed=true]:enabled{
  background:var(--accent);color:var(--on-accent);border-color:var(--accent)
@@ -211,7 +224,7 @@ pre{max-height:20rem;overflow:auto;font:var(--small)/1.6 Consolas,monospace}
  .timing h2,.timing>label,.duration label,.timing details,.timing #schedule{margin:0}
  .top{gap:8px 12px;padding-block:8px}
  nav button{min-height:48px;padding-inline:8px}
- .filters{grid-template-columns:1fr}
+ .filters{grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:58rem){
  nav{order:3;width:100%}
@@ -256,5 +269,8 @@ pre{max-height:20rem;overflow:auto;font:var(--small)/1.6 Consolas,monospace}
 @media print{
  *{print-color-adjust:exact}
  header,.da-controls,.time button,#time,.dv-camera,details,#job{display:none}
+ #comparison[open]{display:block}
+ #comparisonTable,#differences{overflow:visible;max-height:none}
+ #comparisonTable th,#comparisonTable td{white-space:normal}
  .da-scroll,.da-bars{max-height:none;overflow:visible}
 }

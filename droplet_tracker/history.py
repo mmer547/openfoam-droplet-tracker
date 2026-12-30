@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import time
 import uuid
 from pathlib import Path
 
@@ -18,7 +19,15 @@ def write(path, data):
     pending = path.with_name("."+uuid.uuid4().hex+".tmp")
     try:
         pending.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2)+"\n", encoding="utf-8")
-        pending.replace(path)
+        # On Windows a GUI or progress reader can briefly hold the previous file open.
+        for delay in (.005, .01, .02, .04, .08, None):
+            try:
+                pending.replace(path)
+                break
+            except PermissionError:
+                if delay is None:
+                    raise
+                time.sleep(delay)
     finally:
         pending.unlink(missing_ok=True)
 

@@ -18,6 +18,7 @@
   <h1><svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#0067c5"/><path d="M19 5C17 10 10 15 10 21a9 9 0 0 0 18 0C28 15 21 10 19 5Z" stroke="white" stroke-width="2"/><path d="M14 21a5 5 0 0 0 5 5" stroke="#9fe7ff" stroke-width="2" stroke-linecap="round"/><circle cx="8" cy="10" r="2" fill="#9fe7ff"/></svg>液滴追跡</h1>
   <nav aria-label="画面"><button data-tab="setup" aria-current="page">投入条件</button><button data-tab="analysis">粒径別収支</button><button data-tab="viewer">空間分布</button></nav>
   <label class="history">保存結果<select id="history" aria-label="保存結果"><option value="">結果を選択</option></select></label>
+  <button type="button" id="refreshResults">一覧更新</button>
   <label class="theme">配色<select id="theme"><option value="auto">OS に合わせる</option><option value="light">ライト</option><option value="dark" selected>ダーク</option></select></label>
 </div></header>
 <main class="wrap">
@@ -35,6 +36,20 @@
           </div>
           <button type="submit" id="run">追跡計算を開始</button>
         </div>
+        <details id="exchange" class="panel">
+          <summary>解析条件の保存・読込と再実行コマンド</summary>
+          <div class="exchange-row">
+            <label for="requestPath">要求 JSON</label>
+            <input id="requestPath" placeholder="request.json のフルパス" autocomplete="off">
+            <button type="button" id="importRequest">条件を開く</button>
+            <button type="button" id="exportRequest">条件を保存</button>
+          </div>
+          <div id="exported" hidden>
+            <textarea id="command" aria-label="再実行コマンド" rows="3" readonly></textarea>
+            <button type="button" id="copyCommand">実行コマンドをコピー</button>
+          </div>
+          <span class="muted" id="exchangeStatus" role="status">全領域を保存します。元ケースのパスが含まれます。</span>
+        </details>
         <div class="layout panel">
           <div class="boundary">
             <h2>ケースと境界</h2>
@@ -170,6 +185,14 @@
         <button id="next" aria-label="次の保存時刻">›</button>
         <output id="clock" for="time"></output>
       </div>
+      <div id="qualityStatus" role="status"></div>
+      <details id="comparison">
+        <summary>保存結果を比較</summary>
+        <label>基準 A <select id="baseline"></select></label>
+        <p class="muted" id="comparisonNote"></p>
+        <div id="comparisonTable"></div>
+        <pre id="differences"></pre>
+      </details>
       <details><summary>保存時の計算条件・粒子別 CSV</summary><div id="params"></div>
         <button id="reuse">この条件を投入画面にコピー</button>
         <button id="particles">粒子別の行き先をCSVで保存</button>
