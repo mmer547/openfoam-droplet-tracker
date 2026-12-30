@@ -12,30 +12,6 @@
         return Number.isSafeInteger(x) ? x.toLocaleString("ja-JP") : decimal.format(x);
     }
 
-    // CSV uses the unrounded data, independently of the current view.
-    function download(summary) {
-        const names = ["injected", "airborne", "deposited", "boundary", "outside",
-                       ...summary.outlets.map(name => "outlet:" + name)];
-        if (summary.version >= 2) names.push("inlet_escape");
-        const header = ["time_s", "diameter_um", "drops_per_particle", "kg_per_particle",
-                        ...names.flatMap(name => ["tracked", "drops", "kg"].map(u => name + "_" + u))];
-        if (summary.sources) header.push("source");
-        const lines = ["\uFEFF" + header.map(s => '"' + s.replaceAll('"', '""') + '"').join(",") + "\r\n"];
-        summary.times.forEach((time, i) => {
-            for (const g of summary.groups) {
-                const row = [time, g.diameter_um, g.weight, g.mass_kg];
-                for (const n of g.inventory[i]) row.push(n, n * g.weight, n * g.mass_kg);
-                if (summary.sources) row.push(g.source);
-                lines.push(row.map(Number).join(",") + "\r\n");
-            }
-        });
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(new Blob(lines, { type: "text/csv;charset=utf-8" }));
-        link.download = "droplet-inventory.csv";
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-    }
-
     window.createAnalysis = container => {
         container.innerHTML = `
           <div class="da">
@@ -226,7 +202,7 @@
             if (source && activeGroup) source.querySelector(`button[data-group="${activeGroup}"]`)?.focus({preventScroll:true});
         }
 
-        $(".da-csv").onclick = () => download(summary);
+        $(".da-csv").onclick = handle(() => saveCSV(summary.savedName, "inventory"));
         $(".da-tabs").onclick = e => {
             if (!e.target.dataset.unit || !summary) return;
             unit = e.target.dataset.unit;

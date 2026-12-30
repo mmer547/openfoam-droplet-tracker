@@ -8,6 +8,7 @@ from .contracts import schema
 from .droplet_results import read_result as _read
 from .execution import Outcome, execute, intake
 from .history import bundle
+from .quality import balances, inventory_csv
 from .study import Study
 
 
@@ -91,6 +92,8 @@ def check(request, **options) -> Outcome:
 
 
 def read_result(path, section="summary", frame=0, group=-1):
+    if section == "inventory":
+        return inventory_csv(read_result(path))
     if section not in ("geometry", "summary", "particles", "points", "trails"):
         raise ValueError("Unknown result section")
     raw = _read(Path(path), section, frame, group)

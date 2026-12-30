@@ -1,4 +1,6 @@
 """Offline inventory-v1 audits. This module must not import a tracking engine."""
+import csv
+import io
 import math
 import sqlite3
 import struct
@@ -47,6 +49,27 @@ def balances(summary, frame=-1, group=-1):
     return {label: dict(tracked=sum(v["tracked"] for v in values),
                         drops=math.fsum(v["drops"] for v in values), kg=math.fsum(v["kg"] for v in values))
             for label, values in zip(columns(summary), zip(*rows))}
+
+
+def inventory_csv(summary):
+    """Preserve the original GUI CSV column names and frame-major order."""
+    stream = io.StringIO(newline="")
+    names = ["airborne" if key == "active" else key for key in columns(summary)]
+    header = ["time_s", "diameter_um", "drops_per_particle", "kg_per_particle"]
+    header.extend(name+"_"+field for name in names for field in ("tracked", "drops", "kg"))
+    if "sources" in summary:
+        header.append("source")
+    csv.writer(stream, quoting=csv.QUOTE_ALL).writerow(header)
+    writer = csv.writer(stream)
+    for frame, t in enumerate(summary["times"]):
+        for g in summary["groups"]:
+            row = [t, g["diameter_um"], g["weight"], g["mass_kg"]]
+            for values in amounts(g, g["inventory"][frame]):
+                row.extend((values["tracked"], values["drops"], values["kg"]))
+            if "sources" in summary:
+                row.append(g["source"])
+            writer.writerow(row)
+    return stream.getvalue().encode("utf-8-sig")
 
 
 def _data(db, index, frame, size):

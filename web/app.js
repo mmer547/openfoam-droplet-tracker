@@ -38,7 +38,7 @@ async function api(action, body = {}) {
     const res = await fetch("/"+action, {method:"POST", headers:{"Content-Type":"application/json"},
                                         body:JSON.stringify(body), keepalive:action==="theme"});
     if (!res.ok) throw Error((await res.json()).error);
-    if (action === "particles") return res.blob();
+    if (action === "particles" || action === "inventory") return res.blob();
     return action === "points" || action === "trails" ? new Float64Array(await res.arrayBuffer()) : res.json();
 }
 function error(message) {
@@ -46,10 +46,12 @@ function error(message) {
     $("error").hidden = !message;
     if (message) $("error").scrollIntoView({block:"nearest"});
 }
-const handle = fn => async e => {
-    error("");
-    try { await fn(e); } catch (exc) { error(exc.message); }
-};
+function handle(fn) {
+    return async e => {
+        error("");
+        try { await fn(e); } catch (exc) { error(exc.message); }
+    };
+}
 
 function addRow(diameter="", count=1000, percent="") {
     const row = $("rows").insertRow();
@@ -519,13 +521,14 @@ $("history").onchange=handle(async()=>{
     if($("history").value) await openResult($("history").value);
     else {current="";summary=null;geometry=null;$("history").title="";await show("setup");}
 });
-$("particles").onclick=handle(async()=>{
+async function saveCSV(name, section) {
     const link = document.createElement("a");
-    link.download=current.replace(/\.drops$/, "-particles.csv");
-    link.href=URL.createObjectURL(await api("particles",{name:current}));
+    link.download=section==="inventory"?"droplet-inventory.csv":name.replace(/\.drops$/, "-particles.csv");
+    link.href=URL.createObjectURL(await api(section,{name}));
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),30000);
-});
+}
+$("particles").onclick=handle(()=>saveCSV(current,"particles"));
 function applyRates(s) {
     $("amount").value=s.amount??"";
     $("setupForm").elements.mode.value=s.mode;

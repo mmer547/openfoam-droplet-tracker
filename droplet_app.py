@@ -338,7 +338,7 @@ class Handler(BaseHTTPRequestHandler):
             data = contracts.loads(self.rfile.read(size).decode("utf-8"))
             result = self.api(data)
             mime = {"/points": "application/octet-stream", "/trails": "application/octet-stream",
-                    "/particles": "text/csv; charset=utf-8"}
+                    "/particles": "text/csv; charset=utf-8", "/inventory": "text/csv; charset=utf-8"}
             self.send_data(result, mime.get(self.path, "application/json; charset=utf-8"))
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             pass
@@ -380,7 +380,7 @@ class Handler(BaseHTTPRequestHandler):
                 if jobs.status["state"] in ("running", "stopping", "saving"):
                     jobs.status["elapsed"] = time.monotonic()-jobs.started
                 return jobs.status.copy()
-        if self.path in ("/summary", "/geometry", "/points", "/trails", "/particles"):
+        if self.path in ("/summary", "/geometry", "/points", "/trails", "/particles", "/inventory"):
             path, report = result_path(jobs.folder, data["name"])
             if self.path == "/summary":
                 reasons = {}
@@ -388,8 +388,10 @@ class Handler(BaseHTTPRequestHandler):
                     manifest = contracts.read(path.parent/"manifest.json")
                     if manifest.get("run_id") == report["run_id"]:
                         reasons = dict.fromkeys(c["reason"] for c in manifest["changes"])
-                return dict(public.read_result(path), report=report, changeReason="、".join(reasons))
-            return read_result(path, self.path[1:], data.get("frame", 0), data.get("group", -1))
+                return dict(public.read_result(path), report=report, changeReason="、".join(reasons), savedName=data["name"])
+            if self.path == "/geometry":
+                return read_result(path, "geometry")
+            return public.read_result(path, self.path[1:], data.get("frame", 0), data.get("group", -1))
         raise ValueError("Unknown request")
 
 

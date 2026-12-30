@@ -1,3 +1,4 @@
+import csv
 import shutil
 import subprocess
 import sys
@@ -53,12 +54,17 @@ class Exchange(unittest.TestCase):
                 self.assertIn(job["name"], names)
                 self.assertEqual(len(names), 3)
                 result = run.artifact("result")
+                rows = list(csv.DictReader(api.read_result(result, "inventory").decode("utf-8-sig").splitlines()))
+                self.assertEqual(len(rows), 25)
+                self.assertEqual(sum(int(r["airborne_tracked"]) for r in rows[-5:]), 22)
+                self.assertEqual(sum(int(r["outlet:outletB_tracked"]) for r in rows[-5:]), 26)
+                self.assertEqual(rows[-1]["source"], "2")
                 for name in names:
                     path, report = result_path(jobs.folder, name)
                     self.assertEqual(report["metrics"], run.document["metrics"])
                     self.assertEqual(contracts.read(path.parent/"resolved_input.json"),
                                      contracts.read(run.artifact("resolved_input")))
-                    for section in ("summary", "particles", "trails", "geometry"):
+                    for section in ("summary", "inventory", "particles", "trails", "geometry"):
                         self.assertEqual(api.read_result(result, section), api.read_result(path, section))
                     for frame in range(5):
                         self.assertEqual(api.read_result(result, "points", frame), api.read_result(path, "points", frame))
