@@ -20,7 +20,7 @@ PARTICLES = -2
 
 
 def positive(value, label):
-    if not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
+    if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{label}には正の有限値を指定してください。")
     return value
 

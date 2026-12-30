@@ -1,3 +1,4 @@
 *.cmd text eol=crlf
 openfoam/** text eol=lf
 tests/data/*.vtk binary
+droplet_tracker/schemas/* text eol=lf

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mmer547.github.io/cae-io/schemas/1.0/request.schema.json",
+  "title": "request",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "tool",
+    "case_id",
+    "run_id",
+    "operation",
+    "parameters",
+    "output_dir"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "tool": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+    },
+    "case_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+    },
+    "operation": {
+      "enum": [
+        "validate",
+        "run",
+        "check"
+      ]
+    },
+    "parameters": {
+      "type": "object"
+    },
+    "output_dir": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mmer547.github.io/cae-io/schemas/1.1/capabilities.schema.json",
+  "title": "capabilities",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "tool",
+    "tool_version",
+    "core_schema_versions",
+    "operations",
+    "schemas",
+    "features",
+    "limitations",
+    "examples"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.1"
+    },
+    "tool": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+    },
+    "tool_version": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "core_schema_versions": {
+      "type": "array",
+      "items": {
+        "const": "1.0"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "run",
+          "validate",
+          "check"
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "schemas": {
+      "type": "object",
+      "required": [
+        "request",
+        "report",
+        "manifest",
+        "parameters"
+      ],
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "features": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "examples": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    }
+  }
+}

@@ -1,0 +1,395 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenFOAM droplet tracking parameters 1.0",
+  "oneOf": [{"$ref": "#/$defs/tracking"},{"$ref": "#/$defs/check"}],
+  "$defs": {
+    "tracking": {
+      "type": "object",
+      "properties": {
+        "parameters_version": {"const": "1.0"},
+        "case_file": {"type": "string","pattern": "\\S"},
+        "inlet": {"anyOf": [{"type": "string","pattern": "\\S"},{"type": "null"}]},
+        "outlets": {"type": "array","minItems": 1,"items": {"type": "string","pattern": "\\S"},"uniqueItems": true},
+        "liquid_density_kg_m3": {"type": "number","exclusiveMinimum": 0},
+        "gravity_m_s2": {"type": "array","minItems": 3,"maxItems": 3,"items": {"type": "number"},"default": [0,0,-9.81]},
+        "gas": {
+          "type": "object",
+          "properties": {
+            "policy": {"const": "case_first"},
+            "fallback_density_kg_m3": {"type": "number","exclusiveMinimum": 0},
+            "fallback_viscosity_pa_s": {"type": "number","exclusiveMinimum": 0}
+          },
+          "required": ["policy"],
+          "additionalProperties": false
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "start_s": {"type": "number"},
+            "end_s": {"type": "number"},
+            "injection_duration_s": {"type": "number","minimum": 0},
+            "dt_s": {"type": "number","exclusiveMinimum": 0},
+            "save_interval_s": {"type": "number","exclusiveMinimum": 0}
+          },
+          "required": ["start_s","end_s","injection_duration_s","dt_s","save_interval_s"],
+          "additionalProperties": false,
+          "description": "start < end, duration <= end-start, positive for rate"
+        },
+        "tracking": {
+          "type": "object",
+          "properties": {
+            "engine": {"enum": ["vtk","cell","parcel"],"default": "vtk"},
+            "integrator": {"enum": ["start","midpoint"],"default": "start"},
+            "contact_path": {"enum": ["curve","chord"],"default": "curve"},
+            "drag_model": {"const": "sphereDrag","default": "sphereDrag"}
+          },
+          "required": [],
+          "additionalProperties": false,
+          "if": {"properties": {"engine": {"const": "parcel"}},"required": ["engine"]},
+          "then": {"not": {"anyOf": [{"required": ["integrator"]},{"required": ["contact_path"]}]}}
+        },
+        "wall": {
+          "type": "object",
+          "properties": {
+            "interaction": {"enum": ["rebound","stick"],"default": "rebound"},
+            "restitution": {"type": "number","minimum": 0,"maximum": 1,"default": 1},
+            "tangential_damping": {"type": "number","minimum": 0,"maximum": 1,"default": 0}
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "inlet_interaction": {"enum": ["escape","rebound"],"default": "escape"},
+        "seed": {
+          "type": ["integer","null"],
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 42,
+          "description": "null generates a fresh seed. Group index is added in source and size order."
+        },
+        "sampling": {
+          "type": "object",
+          "properties": {
+            "workers": {"type": "integer","minimum": 0,"maximum": 16,"default": 0},
+            "cell_cache_size": {"type": "integer","minimum": 0,"maximum": 9007199254740991,"default": 0}
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "quality_profile": {"const": "inventory-v1","default": "inventory-v1"},
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/source"},
+          "description": "Ordered unique source IDs, distinct diameters within each source"
+        }
+      },
+      "required": [
+        "parameters_version",
+        "case_file",
+        "inlet",
+        "outlets",
+        "liquid_density_kg_m3",
+        "gas",
+        "time",
+        "sources"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {"tracking": {"properties": {"engine": {"enum": ["cell","parcel"]}},"required": ["engine"]}},
+            "required": ["tracking"]
+          },
+          "then": {"not": {"anyOf": [{"required": ["sampling"]}]}}
+        },
+        {
+          "if": {
+            "properties": {"wall": {"properties": {"interaction": {"const": "stick"}},"required": ["interaction"]}},
+            "required": ["wall"],
+            "not": {"properties": {"inlet_interaction": {"const": "rebound"}},"required": ["inlet_interaction"]}
+          },
+          "then": {
+            "properties": {"wall": {"not": {"anyOf": [{"required": ["restitution"]},{"required": ["tangential_damping"]}]}}}
+          }
+        }
+      ]
+    },
+    "check": {
+      "type": "object",
+      "properties": {
+        "parameters_version": {"const": "1.0"},
+        "scope": {"enum": ["drops","bundle"]},
+        "target": {"type": "string","pattern": "\\S"}
+      },
+      "required": ["parameters_version","scope","target"],
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string","pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"},
+        "name": {"type": "string","pattern": "\\S","maxLength": 32},
+        "shape": {"enum": ["inlet","point","line","box","ring","disk","shell","sphere","rectangle"]},
+        "center_m": {"type": "array","minItems": 3,"maxItems": 3,"items": {"type": "number"}},
+        "end_m": {"type": "array","minItems": 3,"maxItems": 3,"items": {"type": "number"}},
+        "radius_m": {"type": "number","exclusiveMinimum": 0},
+        "normal": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {"type": "number"},
+          "description": "Non-zero direction"
+        },
+        "width_m": {"type": "number","exclusiveMinimum": 0},
+        "height_m": {"type": "number","exclusiveMinimum": 0},
+        "angle_deg": {"type": "number","default": 0},
+        "velocity_m_s": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {"type": "number"},
+          "description": "Omit to use local gas velocity at release"
+        },
+        "mode": {"enum": ["count","mass","rate"]},
+        "mass": {
+          "type": "object",
+          "properties": {"value": {"type": "number","exclusiveMinimum": 0},"unit": {"enum": ["g","kg"]}},
+          "required": ["value","unit"],
+          "additionalProperties": false
+        },
+        "mass_rate": {
+          "type": "object",
+          "properties": {"value": {"type": "number","exclusiveMinimum": 0},"unit": {"enum": ["g/s","kg/s"]}},
+          "required": ["value","unit"],
+          "additionalProperties": false
+        },
+        "track_all": {"type": "boolean","default": false},
+        "sizes": {"type": "array","minItems": 1,"items": {"type": "object"}}
+      },
+      "required": ["id","name","shape","mode","sizes"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"shape": {"const": "inlet"}},"required": ["shape"]},
+          "then": {
+            "required": [],
+            "not": {
+              "anyOf": [
+                {"required": ["center_m"]},
+                {"required": ["end_m"]},
+                {"required": ["radius_m"]},
+                {"required": ["normal"]},
+                {"required": ["width_m"]},
+                {"required": ["height_m"]},
+                {"required": ["angle_deg"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"properties": {"shape": {"const": "point"}},"required": ["shape"]},
+          "then": {
+            "required": ["center_m"],
+            "not": {
+              "anyOf": [
+                {"required": ["end_m"]},
+                {"required": ["radius_m"]},
+                {"required": ["normal"]},
+                {"required": ["width_m"]},
+                {"required": ["height_m"]},
+                {"required": ["angle_deg"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"properties": {"shape": {"const": "line"}},"required": ["shape"]},
+          "then": {
+            "required": ["center_m","end_m"],
+            "not": {
+              "anyOf": [
+                {"required": ["radius_m"]},
+                {"required": ["normal"]},
+                {"required": ["width_m"]},
+                {"required": ["height_m"]},
+                {"required": ["angle_deg"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"properties": {"shape": {"const": "box"}},"required": ["shape"]},
+          "then": {
+            "required": ["center_m","end_m"],
+            "not": {
+              "anyOf": [
+                {"required": ["radius_m"]},
+                {"required": ["normal"]},
+                {"required": ["width_m"]},
+                {"required": ["height_m"]},
+                {"required": ["angle_deg"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"properties": {"shape": {"const": "ring"}},"required": ["shape"]},
+          "then": {
+            "required": ["center_m","radius_m","normal"],
+            "not": {
+              "anyOf": [
+                {"required": ["end_m"]},
+                {"required": ["width_m"]},
+                {"required": ["height_m"]},
+                {"required": ["angle_deg"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"properties": {"shape": {"const": "disk"}},"required": ["shape"]},
+          "then": {
+            "required": ["center_m","radius_m","normal"],
+            "not": {
+              "anyOf": [
+                {"required": ["end_m"]},
+                {"required": ["width_m"]},
+                {"required": ["height_m"]},
+                {"required": ["angle_deg"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"properties": {"shape": {"const": "shell"}},"required": ["shape"]},
+          "then": {
+            "required": ["center_m","radius_m"],
+            "not": {
+              "anyOf": [
+                {"required": ["end_m"]},
+                {"required": ["normal"]},
+                {"required": ["width_m"]},
+                {"required": ["height_m"]},
+                {"required": ["angle_deg"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"properties": {"shape": {"const": "sphere"}},"required": ["shape"]},
+          "then": {
+            "required": ["center_m","radius_m"],
+            "not": {
+              "anyOf": [
+                {"required": ["end_m"]},
+                {"required": ["normal"]},
+                {"required": ["width_m"]},
+                {"required": ["height_m"]},
+                {"required": ["angle_deg"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"properties": {"shape": {"const": "rectangle"}},"required": ["shape"]},
+          "then": {
+            "required": ["center_m","normal","width_m","height_m"],
+            "not": {"anyOf": [{"required": ["end_m"]},{"required": ["radius_m"]}]}
+          }
+        },
+        {
+          "if": {"properties": {"mode": {"const": "count"}},"required": ["mode"]},
+          "then": {
+            "not": {"anyOf": [{"required": ["mass"]},{"required": ["mass_rate"]},{"required": ["track_all"]}]},
+            "properties": {
+              "sizes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "diameter": {
+                      "type": "object",
+                      "properties": {"value": {"type": "number","exclusiveMinimum": 0},"unit": {"enum": ["um","m"]}},
+                      "required": ["value","unit"],
+                      "additionalProperties": false
+                    },
+                    "count": {"type": "integer","minimum": 1,"maximum": 9007199254740991}
+                  },
+                  "required": ["diameter","count"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "else": {
+            "if": {"properties": {"track_all": {"const": true}},"required": ["track_all"]},
+            "then": {
+              "properties": {
+                "sizes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "diameter": {
+                        "type": "object",
+                        "properties": {"value": {"type": "number","exclusiveMinimum": 0},"unit": {"enum": ["um","m"]}},
+                        "required": ["value","unit"],
+                        "additionalProperties": false
+                      },
+                      "mass_percent": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 100.00000001,
+                        "description": "Mass share in %, sum to 100 within 1e-8"
+                      }
+                    },
+                    "required": ["diameter","mass_percent"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "sizes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "diameter": {
+                        "type": "object",
+                        "properties": {"value": {"type": "number","exclusiveMinimum": 0},"unit": {"enum": ["um","m"]}},
+                        "required": ["value","unit"],
+                        "additionalProperties": false
+                      },
+                      "mass_percent": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 100.00000001,
+                        "description": "Mass share in %, sum to 100 within 1e-8"
+                      },
+                      "count": {"type": "integer","minimum": 1,"maximum": 9007199254740991}
+                    },
+                    "required": ["diameter","mass_percent","count"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"mode": {"const": "mass"}},"required": ["mode"]},
+          "then": {"required": ["mass"],"not": {"anyOf": [{"required": ["mass_rate"]}]}}
+        },
+        {
+          "if": {"properties": {"mode": {"const": "rate"}},"required": ["mode"]},
+          "then": {"required": ["mass_rate"],"not": {"anyOf": [{"required": ["mass"]}]}}
+        }
+      ]
+    }
+  }
+}

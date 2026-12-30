@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mmer547.github.io/cae-io/schemas/1.1/intake_error.schema.json",
+  "title": "intake_error",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "kind",
+    "tool",
+    "tracking_id",
+    "exit_code",
+    "code",
+    "message",
+    "hint",
+    "retryable"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.1"
+    },
+    "kind": {
+      "const": "intake_error"
+    },
+    "tool": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+    },
+    "tracking_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "exit_code": {
+      "const": 1
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+    },
+    "message": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "hint": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "retryable": {
+      "const": false
+    }
+  }
+}

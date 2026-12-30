@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0",
+  "tool": "openfoam-droplet-tracker",
+  "operation": "run",
+  "case_id": "box-01",
+  "run_id": "r01",
+  "output_dir": "runs/r01",
+  "parameters": {
+    "parameters_version": "1.0",
+    "case_file": "case/box.foam",
+    "inlet": "inlet",
+    "outlets": ["outletA", "outletB"],
+    "liquid_density_kg_m3": 1000,
+    "gravity_m_s2": [0, 0, 0],
+    "gas": {
+      "policy": "case_first",
+      "fallback_density_kg_m3": 1.2,
+      "fallback_viscosity_pa_s": 0.0000181
+    },
+    "time": {
+      "start_s": 0, "end_s": 1.25, "injection_duration_s": 0.5,
+      "dt_s": 0.0625, "save_interval_s": 0.25
+    },
+    "tracking": {
+      "engine": "vtk", "integrator": "start",
+      "contact_path": "curve", "drag_model": "sphereDrag"
+    },
+    "wall": {"interaction": "stick"},
+    "inlet_interaction": "escape",
+    "seed": 42,
+    "sampling": {"workers": 1, "cell_cache_size": 1024},
+    "quality_profile": "inventory-v1",
+    "sources": [
+      {
+        "id": "A", "name": "入口", "shape": "inlet", "mode": "count",
+        "sizes": [
+          {"diameter": {"value": 20, "unit": "um"}, "count": 32},
+          {"diameter": {"value": 100, "unit": "um"}, "count": 16}
+        ]
+      },
+      {
+        "id": "B", "name": "円盤", "shape": "disk",
+        "center_m": [0.25, 0.75, 0.5], "radius_m": 0.1, "normal": [1, 0, 0],
+        "mode": "rate", "mass_rate": {"value": 0.002, "unit": "g/s"},
+        "track_all": false,
+        "sizes": [
+          {"diameter": {"value": 100, "unit": "um"}, "mass_percent": 25, "count": 8},
+          {"diameter": {"value": 200, "unit": "um"}, "mass_percent": 75, "count": 4}
+        ]
+      },
+      {
+        "id": "C", "name": "壁近傍", "shape": "point",
+        "center_m": [0.2, 0.25, 0.02], "velocity_m_s": [1, 0, -10],
+        "mode": "mass", "mass": {"value": 0.012, "unit": "g"},
+        "track_all": true,
+        "sizes": [
+          {"diameter": {"value": 2000, "unit": "um"}, "mass_percent": 100}
+        ]
+      }
+    ]
+  }
+}
