@@ -85,8 +85,10 @@ def _faceted_shift(xyz, triangles, normals, offset, radius):
         direction[vertices] += np.clip(step, 0., 1.)[:, None]*delta
     minimum = np.full(len(xyz), np.inf)
     np.minimum.at(minimum, ids, dot(direction[ids], planes))
-    if minimum.min() <= 1e-10:
-        raise ValueError("No common inward offset found at a wall vertex")
+    invalid = np.flatnonzero(minimum <= 1e-10)
+    if len(invalid):
+        raise ValueError(f"壁面を内側に移動できない頂点が {len(invalid)} 個あります。"
+                         f"先頭の位置 [m] {xyz[invalid[0]]}。壁面の重なりと開口部を確認してください。")
     return -radius*direction/minimum[:, None]
 
 

@@ -5,6 +5,7 @@ import numpy as np
 import vtk
 
 from droplet_tracker.finite_wall import SlidingWall, contact_boundaries, inset_patches, sample_inlet
+from droplet_tracker.wall_triangles import wall_triangles
 from track_particles import Boundaries, sample_surface, triangles
 
 
@@ -24,6 +25,52 @@ def duct():
                 top=plane((0, 1, 0), (0, 1, 1), (2, 1, 0)),
                 front=plane((0, 0, 0), (0, 1, 0), (2, 0, 0)),
                 back=plane((0, 0, 1), (2, 0, 1), (0, 1, 1)))
+
+
+class WallTriangleTests(unittest.TestCase):
+    @staticmethod
+    def surface(vertices, rings):
+        points = vtk.vtkPoints()
+        points.SetDataTypeToDouble()
+        for point in vertices:
+            points.InsertNextPoint(*point)
+        cells = vtk.vtkCellArray()
+        for ring in rings:
+            cells.InsertNextCell(len(ring), ring)
+        mesh = vtk.vtkPolyData()
+        mesh.SetPoints(points)
+        mesh.SetPolys(cells)
+        return mesh
+
+    def test_warped_pentagon_keeps_wall_off_opening(self):
+        # Three vertices at x=0 form the rim, not a face across the inlet.
+        vertices = [(0, 0, 0), (0, .017, -.34), (0, .245, -.5),
+                    (.4, .245, -.5), (.4, 0, 0)]
+        raw = self.surface(vertices, [range(5)])
+        wall = wall_triangles(raw, triangles)
+        self.assertEqual(wall.GetNumberOfCells(), 3)
+        self.assertEqual(raw.GetNumberOfCells(), 1)
+        self.assertEqual(raw.GetCellData().GetNumberOfArrays(), 0)
+        for i in range(3):
+            self.assertGreater(wall.GetCell(i).GetBounds()[1], 0.)
+
+    def test_nested_opposite_faces_preserve_signed_area(self):
+        vertices = [(0, 0, 0), (2, 0, 0), (1, 2, 0), (1, .5, 0)]
+        raw = self.surface(vertices, [[0, 1, 2], [1, 0, 3]])
+        wall = wall_triangles(raw, triangles)
+        areas = []
+        for i in range(2):
+            face = wall.GetCell(i)
+            a, b, c = np.array([wall.GetPoint(face.GetPointId(j)) for j in range(3)])
+            areas.append(np.cross(b-a, c-a)[2]/2)
+        self.assertGreater(min(areas), 0.)
+        self.assertAlmostEqual(sum(areas), 1.5)
+
+    def test_opposing_baffle_is_not_removed(self):
+        raw = self.surface([(0, 0, 0), (2, 0, 0), (1, 2, 0)], [[0, 1, 2], [1, 0, 2]])
+        wall = wall_triangles(raw, triangles)
+        with self.assertRaisesRegex(ValueError, "頂点が 3 個.*位置"):
+            inset_patches({"wall": wall}, {"wall"}, .01, faceted=True)
 
 
 class FiniteWallTests(unittest.TestCase):

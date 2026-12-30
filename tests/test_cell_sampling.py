@@ -6,7 +6,7 @@ import numpy as np
 import vtk
 from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 
-from track_particles import Boundaries, DEFAULT_CELL_CACHE_SIZE, Flow, triangles
+from track_particles import Boundaries, CellSampler, DEFAULT_CELL_CACHE_SIZE, Flow, triangles
 
 
 def flow_for(*fields, cell_cache_size=DEFAULT_CELL_CACHE_SIZE):
@@ -32,6 +32,44 @@ def boxes():
 
 
 class SamplingTests(unittest.TestCase):
+    def test_false_inside_retries_only_a_containing_neighbor(self):
+        sampler = CellSampler(boxes())
+        # Simulate a negative signed distance on the wrong side of a warped
+        # face. The false candidate has no tetrahedron containing the point.
+        sampler.locate = Mock(return_value=0)
+        points = np.array([[1.1, .4, .6]])
+        ok, rows, ids, weights = sampler.stencil(points)
+        self.assertTrue(ok.all())
+        self.assertTrue((weights >= 0.).all())
+        coords = vtk_to_numpy(sampler.grid.GetPoints().GetData())
+        np.testing.assert_allclose(weights @ coords[ids], points[0])
+        with self.assertRaisesRegex(ValueError, "補間"):
+            sampler.stencil(np.array([[2.1, .4, .6]]))
+
+    def test_cut_cell_uses_patch_diagonal_for_missed_wall_point(self):
+        # A warped pentagon spans a different volume with a different diagonal.
+        xyz = np.array([
+            [.01840453, -.00635799, .0264], [.01841015, -.00631603, .02638692],
+            [.01840425, -.00597709, .02684603], [.01839945, -.00600481, .02689854],
+            [.01880038, -.00638927, .0264], [.01880646, -.00634775, .02638479],
+            [.01878064, -.00627184, .02670444], [.01886134, -.00598914, .02684792],
+            [.0188, -.006, .0269], [.01880313, -.00631808, .02674004]])
+        points = vtk.vtkPoints()
+        points.SetData(numpy_to_vtk(xyz))
+        faces = vtk.vtkCellArray()
+        for ring in ([0, 3, 2, 1], [4, 0, 1, 5], [2, 7, 6, 5, 1], [8, 7, 2, 3],
+                     [4, 5, 6, 9], [9, 6, 7, 8], [3, 0, 4, 9, 8]):
+            faces.InsertNextCell(len(ring), ring)
+        grid = vtk.vtkUnstructuredGrid()
+        grid.SetPoints(points)
+        grid.InsertNextCell(vtk.VTK_POLYHEDRON, len(xyz), list(range(len(xyz))), faces)
+        sampler = CellSampler(grid)
+        query = np.array([[.01847893, -.00613248, .0267295], [.01847893, -.00638, .0267295]])
+        ok, rows, ids, weights = sampler.stencil(query)
+        np.testing.assert_array_equal(ok, [True, False])
+        self.assertTrue((weights >= 0.).all())
+        np.testing.assert_allclose(weights @ xyz[ids], query[0], atol=1e-12, rtol=0)
+
     def test_cyclone_warped_face_does_not_amplify_gas_velocity(self):
         # Cell 8306 at 1.731 s. The only nonzero velocity is at vertex 1.
         # VTK gave it weight -12.55 at this interior point.

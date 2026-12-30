@@ -36,8 +36,10 @@ class CellSampler:
         self.candidates = vtk.vtkIdList()
         # Keep local geometry for active cells without retaining a locator per mesh cell.
         self.cell = lru_cache(maxsize=cache_size)(self._build_cell)
+        self.patch_cell = lru_cache(maxsize=min(cache_size, 128))(
+            lambda cid: self._build_cell(cid, patch_order=True))
 
-    def _build_cell(self, cid):
+    def _build_cell(self, cid, *, patch_order=False):
         source = self.grid.GetCell(cid)
         cell = source.NewInstance()
         cell.DeepCopy(source)
@@ -51,10 +53,10 @@ class CellSampler:
             ring = [face.GetPointId(k) for k in range(face.GetNumberOfPoints())]
             if face.GetCellType() == vtk.VTK_PIXEL:
                 ring[2], ring[3] = ring[3], ring[2]
-            start = ring.index(min(ring))
+            start = 0 if patch_order else ring.index(min(ring))
             ring = ring[start:] + ring[:start]
             # Both neighbours triangulate a shared polygon in the same order.
-            reverse = ring[-1] < ring[1]
+            reverse = not patch_order and ring[-1] < ring[1]
             reversed_faces.InsertNextValue(int(reverse))
             if reverse:
                 ring = ring[:1] + ring[:0:-1]
@@ -63,7 +65,11 @@ class CellSampler:
         surface.SetPoints(cell.GetPoints())
         surface.SetPolys(faces)
         surface.GetCellData().AddArray(reversed_faces)
-        shell = triangles(surface)
+        if patch_order:
+            from droplet_tracker.wall_triangles import wall_triangles
+            shell = wall_triangles(surface, triangles)
+        else:
+            shell = triangles(surface)
         for i in np.flatnonzero(vtk_to_numpy(shell.GetCellData().GetArray("reversed"))):
             shell.GetPolys().ReverseCellAtId(i)
         connectivity = vtk_to_numpy(shell.GetPolys().GetConnectivityArray()).reshape(-1, 3)
@@ -104,6 +110,12 @@ class CellSampler:
         if (cid >= 0 and self.locator.InsideCellBounds(point, cid)
                 and self.cell(cid)[2].EvaluateFunction(point) < -self.tol):
             return cid
+        for cid in self._nearby(point):
+            if self.cell(cid)[2].EvaluateFunction(point) <= self.tol:
+                return cid
+        return -1
+
+    def _nearby(self, point):
         # A warped cell can fail VTK's parametric test. Check all nearby shells.
         # Sorting also gives points on shared faces and edges a stable owner.
         box = [v for x in point for v in (x - self.tol, x + self.tol)]
@@ -112,11 +124,25 @@ class CellSampler:
             # Older VTK wrappers only expose the two-argument bounds test.
             bounds = [0.] * 6
             self.grid.GetCellBounds(cid, bounds)
-            if (all(bounds[2*i]-self.tol <= x <= bounds[2*i+1]+self.tol
-                    for i, x in enumerate(point))
-                    and self.cell(cid)[2].EvaluateFunction(point) <= self.tol):
-                return cid
-        return -1
+            if all(bounds[2*i]-self.tol <= x <= bounds[2*i+1]+self.tol for i, x in enumerate(point)):
+                yield cid
+
+    def _retry_weights(self, point, rejected=None):
+        # A warped face can use a different diagonal in the sorted cell shell
+        # and on the wall patch. Retry in patch order only after the standard
+        # candidates fail. Require both containment and nonnegative weights.
+        nearby = list(self._nearby(point))
+        for build in (self.cell, self.patch_cell):
+            for cid in nearby:
+                if build is self.cell and (rejected is None or cid == rejected):
+                    continue
+                cell, ids, distance, faces = build(cid)
+                if distance.EvaluateFunction(point) <= self.tol:
+                    try:
+                        return ids, self._bounded_weights(cell, faces, point)
+                    except ValueError:
+                        continue
+        return None
 
     def stencil(self, xyz, candidates=None):
         rows, nodes, coeffs = [], [], []
@@ -124,17 +150,25 @@ class CellSampler:
         for i, point in enumerate(xyz):
             cid = self.locate(point, None if candidates is None else int(candidates[i]))
             if cid < 0:
-                continue
-            cell, ids, _, faces = self.cell(cid)
-            weights = [0.] * len(ids)
-            result = cell.EvaluatePosition(point, [0.]*3, vtk.reference(0), [0.]*3,
-                                           vtk.reference(0.), weights)
-            # A warped cell can supply valid shape weights with parametric status 0.
-            # On warped polygons VTK can return large cancelling weights even
-            # inside the shell. Extrapolated gas speeds can trap a droplet in
-            # thousands of spurious wall reflections within a single step.
-            if result < 0 or min(weights) < -1e-10 or not math.isclose(sum(weights), 1., rel_tol=1e-10):
-                weights = self._bounded_weights(cell, faces, point)
+                retry = self._retry_weights(point)
+                if retry is None:
+                    continue
+                ids, weights = retry
+            else:
+                cell, ids, _, faces = self.cell(cid)
+                weights = [0.] * len(ids)
+                result = cell.EvaluatePosition(point, [0.]*3, vtk.reference(0), [0.]*3,
+                                               vtk.reference(0.), weights)
+                # On warped polygons VTK can return large cancelling weights
+                # even inside the shell. Avoid extrapolating gas speeds.
+                if result < 0 or min(weights) < -1e-10 or not math.isclose(sum(weights), 1., rel_tol=1e-10):
+                    try:
+                        weights = self._bounded_weights(cell, faces, point)
+                    except ValueError:
+                        retry = self._retry_weights(point, cid)
+                        if retry is None:
+                            raise
+                        ids, weights = retry
             valid[i] = True
             rows.extend([i] * len(ids))
             nodes.extend(ids)
@@ -181,6 +215,8 @@ class Flow:
             self.reader.SetCellArrayStatus(name, 1)
 
     def boundary_surfaces(self, *, geometry_only=False):
+        from droplet_tracker.wall_triangles import wall_triangles
+        walls = wall_names(self.marker)
         self.reader.EnableAllPatchArrays()
         try:
             if geometry_only:
@@ -194,7 +230,7 @@ class Flow:
                 block = blocks.GetCurrentDataObject()
                 if isinstance(block, vtk.vtkPolyData):
                     name = blocks.GetCurrentMetaData().Get(vtk.vtkCompositeDataSet.NAME())
-                    patches[name] = triangles(block)
+                    patches[name] = wall_triangles(block, triangles) if name in walls else triangles(block)
                 blocks.GoToNextItem()
             return patches
         finally:
