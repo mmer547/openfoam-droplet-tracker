@@ -197,6 +197,9 @@ pre{max-height:20rem;overflow:auto;font:var(--small)/1.6 Consolas,monospace}
 .drop-view label{gap:8px}
 .drop-view input[type=range]{max-width:10rem}
 .dv-camera{margin-left:auto}
+#movieDialog{background:var(--panel);color:var(--ink);border:1px solid var(--edge);border-radius:10px;padding:24px}
+#movieDialog::backdrop{background:rgb(0 0 0 / .35)}
+#movieProgress{vertical-align:middle;margin-right:12px;max-width:45vw}
 .dv-row{padding-block:8px}
 .drop-view details{margin-top:4px;padding:8px 0}
 .drop-view summary{width:fit-content}

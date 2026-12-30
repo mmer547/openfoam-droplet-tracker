@@ -205,6 +205,12 @@
   </section>
   <details id="logPanel" hidden><summary>計算ログ</summary><pre id="log" tabindex="0"></pre></details>
 </main>
+<dialog id="movieDialog" aria-labelledby="movieTitle">
+  <strong id="movieTitle">現在の画角で動画を作成中</strong>
+  <p id="movieStatus" role="status"></p>
+  <progress id="movieProgress" aria-label="動画の作成状況"></progress>
+  <button id="cancelMovie" type="button">中止</button>
+</dialog>
 <dialog id="sourceDialog" aria-labelledby="sourceTitle">
   <form id="sourceForm">
     <div class="between source-head">

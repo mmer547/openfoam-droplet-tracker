@@ -621,6 +621,7 @@ async function render() {
     const id=++renderId;
     $("analysis").hidden=tab!=="analysis";
     $("viewer").hidden=tab!=="viewer";
+    $("movie").disabled=true;
     $("loading").hidden=true;
     if(!summary||tab==="setup") return;
     const frame=number("time"), group=Number($("group").value);
@@ -650,6 +651,7 @@ async function render() {
         $("loading").hidden=true;
         $("viewer").style.visibility="visible";
         viewer.resize();
+        $("movie").disabled=summary.times.length<2;
     }
     if ($("comparison").open) await compareSaved(id,frame,group);
     if(id!==renderId) return;
@@ -687,6 +689,70 @@ $("time").oninput=()=>{
 };
 $("prev").onclick=handle(()=>{pause();$("time").stepDown();return render();});
 $("next").onclick=handle(()=>{pause();$("time").stepUp();return render();});
+$("movie").onclick=handle(async()=>{
+    const output=document.createElement("canvas");
+    const mimeType=window.MediaRecorder && output.captureStream &&
+        ["video/mp4;codecs=avc1.420033","video/webm;codecs=vp8","video/webm"]
+            .find(type=>MediaRecorder.isTypeSupported(type));
+    if (!mimeType) throw Error("このブラウザでは動画を保存できません。Edge または Chrome をお試しください。");
+    pause();
+    const dialog=$("movieDialog"), progress=$("movieProgress"), name=current, id=renderId;
+    const extension=mimeType.startsWith("video/mp4") ? "mp4" : "webm";
+    const chunks=[];
+    let recorder, stream, failure, cancelled=false;
+    function cancel(e) {
+        e.preventDefault();
+        cancelled=true;
+        $("movieStatus").textContent="中止しています…";
+    }
+    dialog.oncancel=$("cancelMovie").onclick=cancel;
+    progress.max=summary.times.length;
+    progress.value=0;
+    $("movieStatus").textContent="準備中…";
+    dialog.showModal();
+    function check() {
+        if (cancelled) throw Error("中止");
+        if (failure) throw failure;
+        if (id!==renderId) throw Error("表示結果が変わったため動画の保存を中止しました。");
+    }
+    try {
+        let stopped;
+        await viewer.movieFrames(output,async(frame,group)=>{
+            check();
+            const data=await api("points",{name,frame,group});
+            check();
+            if (!frame) {
+                stream=output.captureStream(10);
+                recorder=new MediaRecorder(stream,{mimeType,videoBitsPerSecond:6000000});
+                recorder.ondataavailable=e=>{if (e.data.size) chunks.push(e.data);};
+                recorder.onerror=e=>{failure=e.error || Error("動画を作成できませんでした。");};
+                stopped=new Promise(resolve=>{recorder.onstop=resolve;});
+                recorder.start();
+            }
+            return data;
+        },async frame=>{
+            progress.value=frame+1;
+            $("movieStatus").textContent=extension.toUpperCase()+"　"+progress.value+" / "+progress.max+" 時刻";
+            await new Promise(resolve=>setTimeout(resolve,200));
+            check();
+        });
+        recorder.stop();
+        await stopped;
+        check();
+        if (!chunks.length) throw Error("動画データを取得できませんでした。");
+        const link=document.createElement("a");
+        link.download=name.replace(/(\/result)?\.drops$/,"")+"-particles."+extension;
+        link.href=URL.createObjectURL(new Blob(chunks,{type:mimeType}));
+        link.click();
+        setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+    } catch(exc) {
+        if (!cancelled) throw exc;
+    } finally {
+        if (recorder?.state==="recording") recorder.stop();
+        stream?.getTracks().forEach(track=>track.stop());
+        dialog.close();
+    }
+});
 window.addEventListener("resize",()=>{if(tab==="viewer" && geometry) viewer.resize();});
 let imported=null;
 $("requestPath").oninput=e=>{ e.stopPropagation(); $("exported").hidden=true; };

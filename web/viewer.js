@@ -22,6 +22,7 @@ window.createViewer = function createViewer(container, loadTrails) {
           <button type="button" data-el="out" aria-label="縮小">−</button>
           <button type="button" data-el="in" aria-label="拡大">＋</button>
           <button type="button" data-el="reset">視点を戻す</button>
+          <button type="button" id="movie" disabled>動画を保存</button>
         </div>
       </div>
       <details>
@@ -85,7 +86,7 @@ window.createViewer = function createViewer(container, loadTrails) {
         if (trails) return;
         ui.trailInfo.textContent = "軌跡を読み込んでいます…";
         const request = trails = {};
-        loadTrails(group).then(data => {
+        request.ready = loadTrails(group).then(data => {
             if (trails !== request) return;
             const paths = summary.groups.map(() => new Map());
             // IDs are unique only within a diameter group. Each list holds offsets into data.
@@ -324,6 +325,10 @@ window.createViewer = function createViewer(container, loadTrails) {
         const w = canvas.clientWidth, h = canvas.clientHeight;
         if (!summary || !w || !h) return;
         const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        paint(w,h,ratio);
+    }
+
+    function paint(w,h,ratio) {
         canvas.width = Math.round(w*ratio);
         canvas.height = Math.round(h*ratio);
         ctx.setTransform(ratio,0,0,ratio,0,0);
@@ -474,6 +479,35 @@ window.createViewer = function createViewer(container, loadTrails) {
     };
     new ResizeObserver(schedule).observe(canvas);
     return {
+        async movieFrames(output, load, capture) {
+            const result = summary, original = points, index = frameIndex, selection = group;
+            const w = canvas.clientWidth, h = canvas.clientHeight;
+            const ratio = Math.min(window.devicePixelRatio || 1, 2);
+            // Keep the original projection even if the window is resized during export.
+            output.width = 2*Math.ceil(w*ratio/2);
+            output.height = 2*Math.ceil(h*ratio/2);
+            const image = output.getContext("2d", {alpha:false});
+            const style = getComputedStyle(root);
+            await trails?.ready;
+            if (trails && !trails.paths) throw Error("軌跡を読み込んでから動画を保存してください。");
+            try {
+                for (let i=0; i<result.times.length; i++) {
+                    const data = await load(i,selection);
+                    if (summary !== result) throw Error("表示結果が変わったため動画の保存を中止しました。");
+                    this.update(result,geometry,data,i,selection);
+                    paint(w,h,ratio);
+                    image.fillStyle = style.getPropertyValue("--bg");
+                    image.fillRect(0,0,output.width,output.height);
+                    image.drawImage(canvas,0,0);
+                    image.fillStyle = style.getPropertyValue("--ink");
+                    image.font = "bold "+16*ratio+"px system-ui";
+                    image.fillText(format(time)+" s",14*ratio,26*ratio);
+                    await capture(i);
+                }
+            } finally {
+                if (summary === result) this.update(result,geometry,original,index,selection);
+            }
+        },
         update(result, patches, frame, index, groupIndex = -1) {
             if (summary !== result || group !== Number(groupIndex)) trails = null;
             summary = result;
