@@ -88,6 +88,19 @@ class Operations(unittest.TestCase):
         with self.assertRaises(ValueError):
             api.compare_steps(base.directory, base.directory)
 
+    def test_busy_progress_sample(self):
+        read = contracts.read
+        def busy(path):
+            if Path(path).name == "step.json":
+                raise PermissionError("reader sharing violation")
+            return read(path)
+        with patch.object(contracts, "read", side_effect=busy):
+            run = api.run(self.req)
+        self.assertEqual(run.exit_code, 0, run.document)
+        info = read(run.artifact("diagnostics"))
+        self.assertTrue(info["random_generator"])
+        self.assertIn(info["vtk"], read(run.artifact("manifest"))["environment"])
+
     def test_intake_rejection_and_cancel(self):
         self.file.write_text('{"case_id":"bad","case_id":"bad2"}')
         doc = self.cli("run", self.file, "--tracking-id", "external")

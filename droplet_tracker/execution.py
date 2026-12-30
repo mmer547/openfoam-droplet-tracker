@@ -24,6 +24,13 @@ from .study import Study, overridden
 STATES = {0: "completed", 1: "rejected", 2: "completed", 3: "failed", 130: "cancelled"}
 
 
+def environment():
+    # platform.platform() starts a slow WMI query on recent Windows Python builds.
+    system = ("Windows-"+".".join(map(str, sys.getwindowsversion().platform_version))
+              if sys.platform == "win32" else platform.platform())
+    return system+" Python "+platform.python_version()
+
+
 @dataclass
 class Outcome:
     document: dict
@@ -122,12 +129,16 @@ class Job:
             try:
                 while proc.poll() is None:
                     self.poll()
-                    if (work/"step.json").exists():
+                    # Windows can deny opens while the writer atomically replaces this
+                    # optional sample. Poll again, never discard a calculation over it.
+                    try:
                         step = io.read(work/"step.json")
-                        if step != self.step:
-                            self.step = step
-                            self.progress("tracking", group=step["group"], groups=count,
-                                          time_s=step["time"], planned=total)
+                    except (FileNotFoundError, PermissionError):
+                        step = None
+                    if step and step != self.step:
+                        self.step = step
+                        self.progress("tracking", group=step["group"], groups=count,
+                                      time_s=step["time"], planned=total)
                     time.sleep(.05)
             finally:
                 if proc.poll() is None:
@@ -305,7 +316,7 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                 seed_used = any(v is not None for v in info.get("group_seeds", []))
                 manifest = dict(schema_version="1.0", **identity, operation=op, tool_version=VERSION,
                                 started_at=start_date, duration_s=0, invocation=invocation,
-                                environment=platform.platform()+" Python "+platform.python_version(),
+                                environment=environment(),
                                 solver="not_applicable" if op != "run" else f"{TOOL} {VERSION} sphereDrag",
                                 parallelism=info.get("workers_used", 1), seed=p.get("seed") if seed_used else None,
                                 parent_case_id=None, changes=[], request="request.json", log="run.log",
@@ -332,6 +343,8 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
                             raise Invalid("Parent dependencies changed", "/parameters/case_file", "study.dependencies")
                     info.update(job.compute(form, op, log, len(info["group_seeds"]), info["planned"]))
                     manifest["environment"] += f" NumPy {info['numpy']} VTK {info['vtk']}"
+                    if info.get("paraview"):
+                        manifest["environment"] += " ParaView "+info["paraview"]
                     if history.stamp(history.case_files(Path(form["case"]), form["engine"])) != before:
                         raise RuntimeError("Input files changed during execution")
                     check("input.preflight", "Mesh, patch, time range and injection checks completed")
@@ -377,7 +390,8 @@ def execute(request, operation, *, tracking_id=None, cancel=None, progress=None,
         if code in (0, 2) and op == "run" and (folder/".completed").exists():
             (folder/".completed").rename(folder/"result.drops")
         if manifest:
-            write(folder/"inputs.json", dict(dependencies=manifest["dependencies"]))
+            selections = {k: info[k] for k in ("steady", "flow_times", "sample_pairs", "gas_properties") if k in info}
+            write(folder/"inputs.json", dict(dependencies=manifest["dependencies"], **selections))
             write(folder/"diagnostics.json", info)
             manifest["duration_s"] = time.monotonic()-started
         if errors:

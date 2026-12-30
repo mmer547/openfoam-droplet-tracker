@@ -26,7 +26,12 @@ def main(folder):
             write(folder/"step.json", dict(group=group, time=t))
             last = now
 
-    info = dict(python=platform.python_version(), numpy=numpy.__version__, vtk=vtk.vtkVersion.GetVTKVersion())
+    info = dict(python=platform.python_version(), numpy=numpy.__version__, vtk=vtk.vtkVersion.GetVTKVersion(),
+                random_generator=type(numpy.random.default_rng(0).bit_generator).__name__,
+                executable=Path(sys.executable).name)
+    if Path(sys.executable).stem.lower() == "pvpython":
+        import paraview
+        info["paraview"] = paraview.__version__
     try:
         path = folder/"result.drops" if operation == "run" else None
         s = calculate(c, path, progress, diagnostics=info)
