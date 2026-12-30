@@ -900,6 +900,8 @@ def _track(a, flow, patches, boundaries, observer, seeds):
     if not math.isfinite(duration) or duration < 0 or duration > a.end-start + math.ulp(a.end):
         raise ValueError("Injection duration must fit between start and end")
     # Each ID represents one droplet released at the beginning of an equal time slot.
+    if hasattr(observer, "observe_seeds"):
+        observer.observe_seeds(seeds)
     release_times = start + duration * (np.arange(len(seeds)) / len(seeds))
     if release_times[-1] >= a.end:
         raise ValueError("Release schedule exceeds available time precision")

@@ -223,6 +223,13 @@ class Recorder:
         self.counts = [0]*(self.inlet_column+1)
         self.deposits = []
         self.step = 0
+        self.last_step = None
+        self.seed_digest = None
+
+    def observe_seeds(self, seeds):
+        import hashlib
+        import numpy as np
+        self.seed_digest = hashlib.sha256(np.ascontiguousarray(seeds, dtype="<f8")).hexdigest()
 
     def inject(self, ids, times):
         self.birth[ids] = times
@@ -256,6 +263,7 @@ class Recorder:
 
     def due(self, end):
         self.step += 1
+        self.last_step = end
         s = self.summary
         if self.step % 25 == 1:
             self.progress(self.index, end)
@@ -325,7 +333,7 @@ def calculate(config, path, progress=lambda group, t: None, *, diagnostics=None)
         flow.enable_gas_fields(properties)
         if diagnostics is not None:
             flow.sample_pairs = set()
-        summary = record_groups(config, path, progress, groups, flow, marker, workers, cache)
+        summary = record_groups(config, path, progress, groups, flow, marker, workers, cache, diagnostics)
         if diagnostics is not None:
             if config["engine"] == "parcel":
                 flow.sample_pairs.add((0, 0))
@@ -350,7 +358,7 @@ def check_positions(config, groups, flow, patches, walls, model):
                              f"壁面と重なる点 {overlap.sum()} 個があります。投入条件を修正してください。")
 
 
-def record_groups(config, path, progress, groups, flow, marker, workers, cache):
+def record_groups(config, path, progress, groups, flow, marker, workers, cache, diagnostics=None):
     from track_particles import Boundaries, run, wall_names
     patches = flow.boundary_surfaces()
     outlets = config["outlets"]
@@ -439,6 +447,10 @@ def record_groups(config, path, progress, groups, flow, marker, workers, cache):
             if args.integrator == "midpoint":
                 group["midpoint_fallbacks"] = fallbacks
             recorder.finish()
+            if diagnostics is not None:
+                diagnostics.setdefault("integration", []).append(dict(
+                    group=index, steps=recorder.step, last_step_s=recorder.last_step,
+                    seed_positions_sha256=recorder.seed_digest, evaluated_until_s=end))
             progress(index, end)
         metadata("summary", summary)
         db.commit()

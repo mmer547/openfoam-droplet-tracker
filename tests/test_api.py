@@ -73,6 +73,21 @@ class Operations(unittest.TestCase):
         self.assertEqual(api.run(self.req).exit_code, 1)
         self.assertEqual(contracts.read(self.root/"runs/r01/report.json"), cli)
 
+    def test_time_step_comparison(self):
+        base = api.run(self.req)
+        half = api.derive(self.req, case_id="half", run_id="half", output_dir="half")
+        half["parameters"]["time"]["dt_s"] /= 2
+        finer = api.run(half)
+        self.marker.parent.rename(self.root/"removed")
+        limits = dict(changed_terminal_ids=0, max_event_delta_s=1e-12, max_fraction_delta_pp=0)
+        comparison = api.compare_steps(base.directory, finer.directory, limits=limits)
+        self.assertEqual(comparison["quality_status"], "passed", comparison)
+        self.assertEqual(sum(g["common_ids"] for g in comparison["groups"]), 63)
+        self.assertEqual(comparison["groups"][-1]["common_deposits"], 3)
+        self.assertEqual(api.compare_steps(base.directory, finer.directory)["quality_status"], "not_evaluated")
+        with self.assertRaises(ValueError):
+            api.compare_steps(base.directory, base.directory)
+
     def test_intake_rejection_and_cancel(self):
         self.file.write_text('{"case_id":"bad","case_id":"bad2"}')
         doc = self.cli("run", self.file, "--tracking-id", "external")

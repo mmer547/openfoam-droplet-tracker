@@ -6,7 +6,7 @@ import zlib
 from contextlib import closing
 from pathlib import Path
 
-from droplet_tracker import contracts, quality
+from droplet_tracker import api, contracts, quality
 from droplet_tracker.droplet_results import calculate, read_result
 from test_droplet_results import make_case, config
 
@@ -32,6 +32,13 @@ class Inventory(unittest.TestCase):
         self.assertAlmostEqual(q["groups"][4]["rounding_delta_kg"], 5.66370614359173e-7, places=17)
         self.assertEqual(q["groups"][4]["wall_deposits"]["walls"]["tracked"], 3)
         self.assertEqual(quality.metrics(q)["outlet_0_tracked"]["value"], 12)
+        rates = api.flow_rates(self.path, .3)
+        self.assertEqual(len(rates["edges_s"]), 6)
+        self.assertAlmostEqual(rates["edges_s"][-1]-rates["edges_s"][-2], .05)
+        self.assertAlmostEqual(rates["groups"][2]["streams"]["injected"]["kg_per_s"][0],
+                               5/8*2.5e-7/.3, places=17)
+        with self.assertRaises(ValueError):
+            api.flow_rates(self.path, 0)
 
     def test_offline_reject_inconsistent_record(self):
         calculate(config(self.marker), self.path)
