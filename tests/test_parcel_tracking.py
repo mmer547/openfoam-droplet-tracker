@@ -359,7 +359,8 @@ class ParcelTrackingTests(unittest.TestCase):
         boundary = Boundaries({"walls": self.data.patch_surface("walls")}, {"walls"}, set())
         faces, _ = boundary.first_faces(np.array([[.4, .9, .3]]), np.array([[.4, 1.1, .3]]))
         # Distinct positive flight times never trigger the zero-progress guard.
-        with self.assertRaisesRegex(ValueError, "1024"):
+        boundary.diameter = 5e-6
+        with self.assertRaisesRegex(ValueError, "1024.*粒径 5 µm.*パッチ walls"):
             boundary.after_rebound(faces[0], np.array([.4, 1., .3]), np.array([0., 1., 0.]),
                                    None, None, 1025., lambda *event: None)
 

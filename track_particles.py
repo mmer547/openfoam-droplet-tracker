@@ -416,6 +416,8 @@ class Boundaries:
         self.curves = CurveIndex(a, b, c)
         self.geometry_scale = mesh.GetLength()
         self.hit_tolerance = 64 * np.finfo(float).eps * self.geometry_scale
+        self.slide_tolerance = 0.
+        self.diameter = None
         self.face_origins = a
         self.normals = np.cross(b-a, c-a)  # OpenFOAM boundary faces point outwards.
         self.normal_tol = self.hit_tolerance * np.linalg.norm(self.normals, axis=1)
@@ -502,6 +504,7 @@ class Boundaries:
         """Finish one particle's step from the wall, reporting any later impacts."""
         stalled = set()
         sliding = []
+        previous_face = None
         while True:
             normal = self.normals[face] / np.linalg.norm(self.normals[face])
             # The line locator needs an inward offset along shared edges.
@@ -524,8 +527,10 @@ class Boundaries:
                     turn = tau * np.log1p(-vn / terminal)
                     if turn < remaining:
                         excursion = abs(terminal*turn + tau*vn)
-                        if excursion <= 32*np.finfo(float).eps*max(np.max(np.abs(pos)), self.geometry_scale):
-                            # The normal excursion is below coordinate precision.
+                        precision = 32*np.finfo(float).eps*max(np.max(np.abs(pos)), self.geometry_scale)
+                        repeated = face == previous_face or bool(sliding)
+                        if excursion <= precision or (repeated and excursion <= self.slide_tolerance):
+                            # The normal flight is unresolved. Keep tangential travel.
                             velocity = velocity - (velocity @ normal)*normal
                             target = equilibrium - terminal*normal
                             # A sliding particle pressed against both sides of
@@ -545,6 +550,10 @@ class Boundaries:
                             # Both vectors are tangent. Roundoff in the endpoint
                             # must not trigger another zero-time hit on this face.
                             tangent_face = face
+                            if self.slide_tolerance and curved:
+                                # A grazing root at a shared edge can round outside
+                                # the adjacent triangle. Slide a few ulps inside.
+                                pos = pos - 2*self.hit_tolerance*normal
                         else:
                             span = turn
             while remaining > 0:
@@ -557,7 +566,7 @@ class Boundaries:
                     target[None, :] if tau is not None else None, tau, span,
                     curved=curved, tangent_face=tangent_face)
                 if faces[0] >= 0:
-                    face = faces[0]
+                    previous_face, face = face, faces[0]
                     u = fractions[0]
                     pos = end
                     elapsed = u*span
@@ -570,13 +579,13 @@ class Boundaries:
                         return pos, velocity, False
                     sliding = [*sliding[-1:], tangent_face] if tangent_face is not None else []
                     state = (face, remaining)
-                    if state in stalled:
-                        raise ValueError(f"壁面反射後に時間が進みません。位置 [m] {pos}、壁面 {face}。"
-                                         "壁面形状と時間刻みを確認してください。")
                     # Count the first contact that brought us into this routine.
-                    if len(stalled) + 1 >= 1024:
-                        raise ValueError(f"1ステップの壁面反射が1024回を超えました。位置 [m] {pos}、"
-                                         f"壁面 {face}。時間刻みと流れ場を確認してください。")
+                    if state in stalled or len(stalled) + 1 >= 1024:
+                        reason = ("壁面反射後に時間が進みません" if state in stalled else
+                                  "1ステップの壁面反射が1024回を超えました")
+                        size = f"粒径 {self.diameter*1e6:g} µm、" if self.diameter is not None else ""
+                        raise ValueError(f"{reason}。{size}位置 [m] {pos}、壁面 {face}、"
+                                         f"パッチ {self.names[patch]}。壁面形状と時間刻みを確認してください。")
                     stalled.add(state)
                     break
                 pos, velocity = end, next_velocity
@@ -892,6 +901,7 @@ def _track(a, flow, patches, boundaries, observer, seeds):
     if boundaries is None:
         boundaries = Boundaries(patches, walls | wall_names(a.case), outlets,
                                 getattr(a, "wall_interaction", "rebound"))
+    boundaries.diameter = a.diameter
     if a.patch:
         sample = getattr(a, "inlet_sampler", sample_surface)
         seeds = sample(patches[a.patch], a.count, np.random.default_rng(a.seed))

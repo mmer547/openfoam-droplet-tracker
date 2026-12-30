@@ -40,7 +40,12 @@ def contact_boundaries(patches, walls, outlets, args, model, **options):
 
             args.inlet_sampler = sampler
     boundary = SlidingWall if model in ("radius-slide", "point-slide") else Boundaries
-    return boundary(contact, walls, outlets, **options)
+    result = boundary(contact, walls, outlets, **options)
+    if model == "radius-slide":
+        # Resolve the first bounce, then treat repeated flights below 0.1%
+        # of the particle radius as sustained contact.
+        result.slide_tolerance = 1e-3 * args.diameter/2
+    return result
 
 
 def _faceted_shift(xyz, triangles, normals, offset, radius):
@@ -83,6 +88,43 @@ def _faceted_shift(xyz, triangles, normals, offset, radius):
     if minimum.min() <= 1e-10:
         raise ValueError("No common inward offset found at a wall vertex")
     return -radius*direction/minimum[:, None]
+
+
+def _spread_rim_shift(xyz, triangles, normals, shift, radius):
+    """Move planar interior vertices along their plane with a nearby rim.
+
+    A thin first row of triangles can invert when only the rim moves.
+    Leave creases fixed and taper the extra displacement over two radii.
+    """
+    plane = np.zeros_like(xyz)
+    planar = np.ones(len(xyz), dtype=bool)
+    for corner in triangles.T:
+        plane[corner] = normals
+    for corner in triangles.T:
+        np.logical_and.at(planar, corner, np.linalg.norm(plane[corner]-normals, axis=1) < 1e-9)
+    edges = np.vstack([triangles[:, [i, j]] for i, j in ((0, 1), (1, 2), (2, 0))])
+    edges = edges[planar[edges[:, 0]] != planar[edges[:, 1]]]
+    interior, rim = np.where(planar[edges[:, :1]], edges, edges[:, ::-1]).T
+    distance = np.linalg.norm(xyz[interior]-xyz[rim], axis=1)
+    order = np.argsort(distance)
+    vertices, first = np.unique(interior[order], return_index=True)
+    closest = order[first]
+    delta = shift[rim[closest]] - shift[vertices]
+    n = plane[vertices]
+    delta -= np.sum(delta*n, axis=1)[:, None]*n
+    shift[vertices] += np.maximum(0., 1-distance[closest]/(2*radius))[:, None]*delta
+
+
+def _collapse(xyz, moved, triangles, normals, area):
+    # Two simultaneous edge reversals can leave the face normal unchanged.
+    for i, j in ((0, 1), (1, 2), (2, 0)):
+        left, right = triangles[:, i], triangles[:, j]
+        if np.any(np.einsum("ij,ij->i", xyz[right]-xyz[left], moved[right]-moved[left]) <= 0):
+            return "edge"
+    a, b, c = moved[triangles].transpose(1, 0, 2)
+    if np.any(np.einsum("ij,ij->i", np.cross(b-a, c-a), normals) <= 1e-10*area):
+        return "triangle"
+    return None
 
 
 def inset_patches(patches, walls, radius, *, faceted=False):
@@ -131,20 +173,19 @@ def inset_patches(patches, walls, radius, *, faceted=False):
             np.add.at(matrix, corner, n[:, :, None]*n[:, None, :])
             np.add.at(rhs, corner, n*offset[:, None])
         shift = (np.linalg.pinv(matrix, hermitian=True) @ rhs[..., None])[..., 0]
+    moved = xyz + shift
+    collapsed = _collapse(xyz, moved, triangles, n, area)
+    if faceted and collapsed:
+        _spread_rim_shift(xyz, triangles, n, shift, radius)
+        moved = xyz + shift
+        collapsed = _collapse(xyz, moved, triangles, n, area)
+    if collapsed:
+        raise ValueError(f"Radius collapses or reverses a boundary {collapsed}")
     residual = np.einsum("ijk,ik->ij", shift[triangles], n) - offset[:, None]
     if faceted:
         residual[offset < 0] = np.maximum(0., residual[offset < 0])
     if np.max(np.abs(residual)) > 1e-7*radius:
         raise ValueError("Incompatible wall planes at a shared vertex")
-    moved = xyz + shift
-    # Two simultaneous edge reversals can leave the face normal unchanged.
-    for i, j in ((0, 1), (1, 2), (2, 0)):
-        left, right = triangles[:, i], triangles[:, j]
-        if np.any(np.einsum("ij,ij->i", xyz[right]-xyz[left], moved[right]-moved[left]) <= 0):
-            raise ValueError("Radius collapses or reverses a boundary edge")
-    a, b, c = moved[triangles].transpose(1, 0, 2)
-    if np.any(np.einsum("ij,ij->i", np.cross(b-a, c-a), n) <= 1e-10*area):
-        raise ValueError("Radius collapses or reverses a boundary triangle")
 
     result = patches.copy()
     start = 0

@@ -1,9 +1,10 @@
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 import vtk
 
-from droplet_tracker.finite_wall import SlidingWall, inset_patches, sample_inlet
+from droplet_tracker.finite_wall import SlidingWall, contact_boundaries, inset_patches, sample_inlet
 from track_particles import Boundaries, sample_surface, triangles
 
 
@@ -77,6 +78,68 @@ class FiniteWallTests(unittest.TestCase):
         for name, mesh in surfaces.items():
             np.testing.assert_allclose(mesh.GetBounds(), self.inset[name].GetBounds(),
                                        atol=1e-12, rtol=0)
+
+    def test_thin_row_at_opening_moves_with_rim(self):
+        inlet = self.original["inlet"]
+        cells = vtk.vtkCellArray()
+        for i in range(inlet.GetNumberOfCells()):
+            face = inlet.GetCell(i)
+            ids = [face.GetPointId(k) for k in range(3)]
+            # Split the triangle along the bottom rim around an interior
+            # vertex closer to the wall than the droplet radius.
+            if sum(inlet.GetPoint(k)[1] == 0 for k in ids) == 2:
+                points = np.array([inlet.GetPoint(k) for k in ids])
+                corner = np.argmin(np.linalg.norm(points-points.mean(axis=0), axis=1))
+                center = inlet.GetPoints().InsertNextPoint(.91*points[corner]+.09*points.mean(axis=0))
+                for a, b in zip(ids, ids[1:]+ids[:1]):
+                    cells.InsertNextCell(3, [a, b, center])
+            else:
+                cells.InsertNextCell(3, ids)
+        inlet.SetPolys(cells)
+        moved = inset_patches(self.original, self.walls, .1, faceted=True)
+        self.assertGreater(moved["inlet"].GetPoint(center)[1], .1)
+        np.testing.assert_allclose(moved["inlet"].GetBounds(), (0., 0., .1, .9, .1, .9))
+        with self.assertRaisesRegex(ValueError, "collapses"):
+            inset_patches(self.original, self.walls, .5, faceted=True)
+
+    def test_elastic_micro_bounces_converge_without_sticking(self):
+        args = SimpleNamespace(diameter=1e-6, patch=None)
+        b = contact_boundaries(self.original, self.walls, {"outlet"}, args, "radius-slide",
+                               restitution=1., tangential_damping=0.)
+        pos = np.array([.4, 1.-args.diameter/2, .3])
+        faces, _ = b.first_faces(pos[None, :]-[0., .01, 0.], pos[None, :]+[0., .01, 0.])
+        hits = []
+        end, speed, active = b.after_rebound(
+            faces[0], pos, np.array([1., .001, 0.]), np.array([1., .2, 0.]), 3e-6, .001,
+            lambda patch, left, xyz: hits.append((b.names[patch], left)))
+        self.assertTrue(active)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0][0], "top")
+        self.assertLess(hits[0][1], .001)
+        np.testing.assert_allclose(end, [.401, pos[1], .3], atol=1e-12, rtol=0)
+        np.testing.assert_allclose(speed, [1., 0., 0.], atol=1e-12)
+
+    def test_slide_does_not_cross_nearly_coplanar_neighbor(self):
+        points = vtk.vtkPoints()
+        points.SetDataTypeToDouble()
+        for p in [(0., 1.1, 0.), (1., 1., 1.), (1., 1., 0.), (2., .8999999, 0.)]:
+            points.InsertNextPoint(*p)
+        mesh = vtk.vtkPolyData()
+        mesh.SetPoints(points)
+        cells = vtk.vtkCellArray()
+        cells.InsertNextCell(3, [0, 1, 2])
+        cells.InsertNextCell(3, [2, 1, 3])
+        mesh.SetPolys(cells)
+        b = SlidingWall({"wall": mesh}, {"wall"}, set())
+        b.slide_tolerance = 5e-10
+        hits = []
+        end, _, active = b.after_rebound(
+            0, np.array([.7000000000000002, 1.03, .2]), np.array([1., -.099999, 0.]),
+            np.array([1.02, .1, 0.]), 3e-6, .4, lambda *event: hits.append(event))
+        self.assertTrue(active)
+        self.assertTrue(hits)
+        self.assertGreater(end[0], 1.)
+        self.assertLessEqual(end[1], 1.-.1000001*(end[0]-1.) + b.hit_tolerance)
 
     def test_sustained_wall_contact_at_cyclone_inlet_corner(self):
         b = SlidingWall(self.inset, self.walls, {"outlet"})
